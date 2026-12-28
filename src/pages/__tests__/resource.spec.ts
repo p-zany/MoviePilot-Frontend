@@ -1,4 +1,11 @@
-import type { Context, SearchDiagnostics, SearchSourcePage, SubtitleInfo } from '@/api/types'
+import type {
+  Context,
+  ResourceContext,
+  SearchResultContext,
+  SearchDiagnostics,
+  SearchSourcePage,
+  SubtitleInfo,
+} from '@/api/types'
 import ResourcePage from '@/pages/resource.vue'
 import { DEFAULT_PERMISSIONS } from '@/utils/permission'
 import { createSearchDiagnostics } from '@tests/support/fixtures/searchDiagnostics'
@@ -143,6 +150,27 @@ function createTorrent(overrides: TorrentOverrides = {}): Context {
   } as Context
 }
 
+const movieRoute = {
+  path: '/resource',
+  query: { media_source: 'themoviedb', media_id: '1396', type: '电影', title: '镜子', result_type: 'torrent' },
+}
+
+function video(id: string): ResourceContext {
+  return {
+    torrent_info: null,
+    resource: {
+      source_id: 'youtube',
+      type_id: 'youtube.video',
+      resource_id: id,
+      title: '镜子',
+      media_source: 'themoviedb',
+      media_type: '电影',
+      media_id: '1396',
+      can_download: true,
+    },
+  }
+}
+
 function createSubtitle(title: string): SubtitleInfo {
   return {
     enclosure: `https://example.test/${title}.srt`,
@@ -204,6 +232,7 @@ const TorrentFilterBarStub = defineComponent({
   props: {
     filterForm: { type: Object, required: true },
     sortField: { type: String, required: true },
+    totalFilteredCount: Number,
   },
   emits: ['update:filterForm', 'update:sortField'],
   template: `
@@ -211,6 +240,7 @@ const TorrentFilterBarStub = defineComponent({
       data-testid="torrent-filter-bar"
       :data-sites="filterForm.site.join(',')"
       :data-sort-field="sortField"
+      :data-count="totalFilteredCount"
     >
       <button type="button" @click="$emit('update:filterForm', 'site', ['Site A'])">筛选 Site A</button>
       <button type="button" @click="$emit('update:sortField', 'size')">按体积排序</button>
@@ -288,6 +318,7 @@ const ResourceRouteLifecycleHarness = defineComponent({
 async function renderResource(
   initialRoute: { path: string; query?: Record<string, string> } = { path: '/resource' },
   aiEnabled = false,
+  superUser = false,
 ) {
   return renderWithProviders(ResourcePage, {
     initialRoute,
@@ -299,8 +330,10 @@ async function renderResource(
       },
       user: {
         permissions: { ...DEFAULT_PERMISSIONS, search: true },
-        superUser: false,
+        superUser,
+        userID: 810,
       },
+      auth: { token: 'test-session' },
     },
     stubActions: false,
     global: { stubs: pageStubs },
@@ -369,7 +402,7 @@ async function latestEventSource(expectedCount = 1) {
   return EventSourceFake.instances[expectedCount - 1]
 }
 
-function finishStream(source: EventSourceFake, items: Array<Context | SubtitleInfo>) {
+function finishStream(source: EventSourceFake, items: Array<SearchResultContext | SubtitleInfo>) {
   source.message({
     items,
     total_items: items.length,
@@ -383,7 +416,7 @@ function finishStream(source: EventSourceFake, items: Array<Context | SubtitleIn
 // 后端决定是否允许继续；页号由前端推进，摘要供后端比较下一次返回的原始页。
 function finishPage(
   source: EventSourceFake,
-  items: Context[],
+  items: SearchResultContext[],
   page = 0,
   canContinue = true,
   diagnostics?: SearchDiagnostics,
@@ -567,6 +600,86 @@ describe('resource page search flow', () => {
       throw new Error(`Unexpected GET ${endpoint}`)
     })
     mocks.apiPost.mockResolvedValue({ success: true, data: { status: 'disabled' } })
+  })
+
+  it('restores separate versions without a torrent panel, empty state or AI request', async () => {
+    mocks.apiGet.mockResolvedValueOnce({
+      success: true,
+      data: { params: movieRoute.query, results: [video('Mbj0ZTqVgOg'), video('NrMINC5xjMs')] },
+    })
+    await renderResource({ path: '/resource' }, true)
+    const versions = await screen.findByRole('region', { name: '在线视频' })
+    const rows = within(versions).getAllByRole('article')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('Mbj0ZTqVgOg')
+    expect(rows[1]).toHaveTextContent('NrMINC5xjMs')
+    expect(screen.queryByTestId('torrent-filter-bar')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('resource-empty-state')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /智能推荐/ })).not.toBeInTheDocument()
+    expect(mocks.apiPost).not.toHaveBeenCalled()
+  })
+
+  it('allows download only after the complete mixed stream settles, never from previews or partial batches', async () => {
+    await renderResource(movieRoute, false, true)
+    const source = await latestEventSource()
+    const url = new URL(source.url)
+    expect(url.pathname).toBe('/api/v1/search/media/1396/stream')
+    expect(url.searchParams.get('mtype')).toBe('电影')
+    expect(url.searchParams.has('sites')).toBe(false)
+    const first = video('Mbj0ZTqVgOg')
+    source.message({ type: 'append', items: [video('preview')] })
+    const batch = { replace_batch: true, batch_count: 2, total_items: 3 }
+    source.message({ ...batch, type: 'replace', batch_index: 0, items: [first] })
+    await nextTick()
+    expect(screen.queryByRole('region', { name: '在线视频' })).not.toBeInTheDocument()
+    source.message({ ...batch, type: 'append', batch_index: 1, items: [createTorrent(), video('NrMINC5xjMs')] })
+    const buttons = await screen.findAllByRole('button', { name: '下载 STRM' })
+    expect(buttons).toHaveLength(2)
+    expect(buttons[1]).toBeDisabled()
+    expect(screen.queryByText(/preview/)).not.toBeInTheDocument()
+    source.message({ type: 'done' })
+    source.fail()
+    await waitFor(() => expect(buttons[1]).toBeEnabled())
+    expect(screen.getAllByTestId('torrent-card')).toHaveLength(1)
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
+  })
+
+  it('keeps the first-page versions across PT filtering, view changes and manual paging', async () => {
+    mocks.appMode = true
+    await renderResource(movieRoute)
+    const pt = createTorrent({ site: 'Site B', title: '站点乙' })
+    pt.resource = { source_id: 'builtin.bt', type_id: 'bt.torrent', resource_id: '1', title: 'BT' }
+    finishPage(await latestEventSource(), [pt, video('NrMINC5xjMs')])
+    const version = await screen.findByText(/NrMINC5xjMs/)
+    expect(screen.getByTestId('torrent-card')).toHaveTextContent('站点乙')
+    mocks.dynamicButtonOptions.onClick()
+    expect(await screen.findByTestId('torrent-row')).toHaveTextContent('站点乙')
+    await fireEvent.click(screen.getByRole('button', { name: '筛选 Site A' }))
+    expect(screen.queryByTestId('torrent-row')).not.toBeInTheDocument()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '0')
+    expect(screen.queryByTestId('resource-empty-state')).not.toBeInTheDocument()
+    expect(version).toBeVisible()
+    await fireEvent.click(screen.getAllByRole('button', { name: '继续加载' })[0])
+    finishPage(await latestEventSource(2), [createTorrent({ title: '续页' }), video('unexpected')], 1, false)
+    expect(await screen.findByText('续页')).toBeInTheDocument()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
+    expect(screen.queryByText(/unexpected/)).not.toBeInTheDocument()
+    expect(version).toBeVisible()
+  })
+
+  it('removes stale versions on an empty silent refresh after an HTTP fallback', async () => {
+    mocks.apiGet.mockResolvedValueOnce({ data: [video('NrMINC5xjMs')], success: true })
+    await renderResource(movieRoute)
+    ;(await latestEventSource()).fail()
+    expect(await screen.findByText(/NrMINC5xjMs/)).toBeVisible()
+    await mocks.keepAliveRefresh()
+    expect(mocks.apiGet).toHaveBeenCalledOnce()
+    const restoreNow = advancePastSilentRefreshWindow()
+    mocks.apiGet.mockResolvedValueOnce({ data: [], success: true })
+    await mocks.keepAliveRefresh()
+    restoreNow()
+    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    expect(screen.getByTestId('resource-empty-state')).toBeVisible()
   })
 
   it('shows diagnostics only after the current successful terminal event', async () => {
@@ -1973,7 +2086,7 @@ describe('resource page search flow', () => {
     ).toBe(false)
   })
 
-  it('submits every grouped match to AI and restores filters after returning to original results', async () => {
+  it('submits only grouped PT indices to AI and restores versions and filters after returning to original results', async () => {
     let statusChecks = 0
     mocks.apiPost.mockImplementation((_endpoint: string, body: Record<string, unknown>) => {
       if (body.check_only) {
@@ -1995,6 +2108,7 @@ describe('resource page search flow', () => {
     )
     const source = await latestEventSource()
     finishStream(source, [
+      video('NrMINC5xjMs'),
       createTorrent({ pageUrl: 'https://example.test/group-a', site: 'Site A', title: '同组一' }),
       createTorrent({ pageUrl: 'https://example.test/group-b', site: 'Site A', title: '同组二' }),
       createTorrent({ name: '其他媒体', pageUrl: 'https://example.test/other', site: 'Site B', title: '其他结果' }),
@@ -2020,8 +2134,11 @@ describe('resource page search flow', () => {
       expect(initialRequest?.[1]).toEqual({ filtered_indices: [0, 1] })
     })
     await waitFor(() => expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-sites', ''))
+    expect(screen.getByText(/NrMINC5xjMs/)).not.toBeVisible()
+    expect(screen.getByTestId('torrent-card')).toHaveTextContent('同组一')
 
     await fireEvent.click(screen.getAllByRole('button', { name: /智能推荐/ })[0])
+    expect(screen.getByText(/NrMINC5xjMs/)).toBeVisible()
 
     await waitFor(() => expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-sites', 'Site A'))
   })

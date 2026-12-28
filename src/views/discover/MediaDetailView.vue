@@ -307,6 +307,9 @@ const pendingSearchResultType = ref<'torrent' | 'subtitle'>('torrent')
 // 站点选择后待执行的季集参数
 const pendingSearchOptions = ref<MediaSearchOptions>({})
 
+// 只在电影资源搜索开放全部来源，字幕和剧集保持原站点范围。
+const allowAllSources = computed(() => mediaDetail.value.type === '电影' && pendingSearchResultType.value === 'torrent')
+
 // 可用剧集组
 const episodeGroups = ref<EpisodeGroupInfo[]>([])
 
@@ -347,6 +350,7 @@ function openSearchSiteDialog() {
     {
       sites: allSites.value,
       selected: selectedSites.value,
+      allowAllSources: allowAllSources.value,
     },
     {
       search: searchSites,
@@ -1096,6 +1100,8 @@ async function clickSearch(
   if (allSites.value?.length > 0) {
     openSearchSiteDialog()
   } else {
+    // 没有可用站点时，历史站点偏好不能阻止电影插件来源参与。
+    if (allowAllSources.value) selectedSites.value = []
     handleSearch(pendingSearchResultType.value, pendingSearchOptions.value)
   }
 }

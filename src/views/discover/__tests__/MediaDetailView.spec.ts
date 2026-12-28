@@ -632,6 +632,41 @@ describe('MediaDetailView detail and actions', () => {
     })
   })
 
+  it.each([true, false])(
+    'opens movie search with all sources despite saved PT preferences (active=%s)',
+    async active => {
+      const user = userEvent.setup()
+      const site = createSubscribeSite({ id: 91, is_active: active })
+      await renderDetail({ selectedSites: [91], sites: [site] })
+      await user.click(await screen.findByRole('button', { name: /搜索资源/ }))
+      await user.click(await screen.findByText('标题'))
+
+      if (active) {
+        await waitFor(() => expect(mocks.openSharedDialog).toHaveBeenCalledOnce())
+        const [, props, events] = mocks.openSharedDialog.mock.calls[0] as [
+          unknown,
+          unknown,
+          { search: (sites: number[]) => void },
+        ]
+        expect(props).toMatchObject({ allowAllSources: true, selected: [91] })
+        events.search([])
+      }
+      await waitFor(() =>
+        expect(mocks.routerPush).toHaveBeenCalledWith({
+          path: '/resource',
+          query: expect.objectContaining({
+            media_source: 'themoviedb',
+            media_id: '8101',
+            type: '电影',
+            result_type: 'torrent',
+            sites: '',
+          }),
+        }),
+      )
+      if (!active) expect(mocks.openSharedDialog).not.toHaveBeenCalled()
+    },
+  )
+
   it('opens site selection and routes with the selected sites', async () => {
     const site = createSubscribeSite({ id: 91, is_active: true, name: '搜索站点' })
     await renderDetail({ selectedSites: [91], sites: [site] })
@@ -644,7 +679,7 @@ describe('MediaDetailView detail and actions', () => {
       { selected: number[]; sites: Site[] },
       { search: (sites: number[]) => void },
     ]
-    expect(props).toEqual({ selected: [91], sites: [site] })
+    expect(props).toEqual({ allowAllSources: false, selected: [91], sites: [site] })
 
     events.search([91])
     expect(mocks.routerPush).toHaveBeenCalledWith(

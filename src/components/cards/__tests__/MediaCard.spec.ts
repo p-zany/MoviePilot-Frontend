@@ -841,6 +841,19 @@ describe('MediaCard', () => {
     expect(mocks.openSharedDialog).not.toHaveBeenCalled()
   })
 
+  it('ignores previously selected sites for a movie when none of them is active', async () => {
+    installSearchHandlers([], [7])
+    const { container } = await renderCard(createMediaInfo({ tmdb_id: 1396, type: '电影' }))
+    await fireEvent.mouseEnter(getHoverArea(container))
+    await fireEvent.click(await getSearchButton(container))
+    await waitFor(() =>
+      expect(mocks.routerPush).toHaveBeenCalledWith(
+        expect.objectContaining({ path: '/resource', query: expect.objectContaining({ media_id: '1396', sites: '' }) }),
+      ),
+    )
+    expect(mocks.openSharedDialog).not.toHaveBeenCalled()
+  })
+
   it('falls back to global search when site settings cannot provide active selections', async () => {
     server.use(
       http.get(movieSiteListUrl, () => HttpResponse.json({ message: 'temporary failure' }, { status: 500 })),
@@ -886,7 +899,7 @@ describe('MediaCard', () => {
       { selected: number[]; sites: Array<{ id: number }> },
       { search: (sites: number[]) => void },
     ]
-    expect(dialogProps.selected).toEqual([7])
+    expect(dialogProps).toMatchObject({ allowAllSources: true, selected: [7] })
     expect(dialogProps.sites.map(site => site.id)).toEqual([7])
     dialogEvents.search([7, 9])
 

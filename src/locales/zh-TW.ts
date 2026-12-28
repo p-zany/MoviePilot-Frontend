@@ -2233,6 +2233,20 @@ export default {
     remainingTime: '剩餘 {time}',
   },
   resource: {
+    online: {
+      title: '線上影片',
+      verified: '已驗證頻道',
+      version: '版本 {id}',
+      download: '下載 STRM',
+      confirm: '確認入庫',
+      hint: 'MoviePilot 將為此版本產生 STRM 檔案並整理到電影庫。',
+      unavailable: '此來源暫不支援入庫',
+      adminOnly: '僅管理員可入庫',
+      pending: '正在入庫',
+      success: '已入庫',
+      failed: '無法確認入庫。請先核對整理紀錄和電影庫設定，再重新搜尋或重試。',
+      denied: '沒有入庫權限，請使用管理員帳號登入。',
+    },
     diagnostics: {
       page: '本頁搜尋情況',
       search: '本次搜尋情況',
@@ -4858,6 +4872,7 @@ export default {
       searchWithSource: '使用 {source} 搜索',
     },
     searchSite: {
+      allSources: '全部來源',
       selectSites: '選擇站點',
       siteSearch: '站點搜索',
       searchAllSites: '已選擇 {selected}/{total} 個站點',

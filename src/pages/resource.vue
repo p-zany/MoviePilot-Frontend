@@ -4,7 +4,17 @@ import ResourceSearchEmptyState from '@/components/states/ResourceSearchEmptySta
 import SearchDiagnosticsPanel from '@/components/states/SearchDiagnosticsPanel.vue'
 import { hasRuleConfigurationError, normalizeSearchDiagnostics } from '@/utils/searchDiagnostics'
 import api from '@/api'
-import type { Context, MediaDataSource, SearchDiagnostics, SearchSourcePage, SubtitleInfo } from '@/api/types'
+import type {
+  Context,
+  MediaDataSource,
+  ResourceContext,
+  SearchDiagnostics,
+  SearchResultContext,
+  SearchSourcePage,
+  SubtitleInfo,
+} from '@/api/types'
+import { isResourceContext } from '@/utils/resourceDownload'
+import ResourceResults from '@/components/cards/ResourceResults.vue'
 import TorrentCard from '@/components/cards/TorrentCard.vue'
 import TorrentItem from '@/components/cards/TorrentItem.vue'
 import SubtitleCard from '@/components/cards/SubtitleCard.vue'
@@ -71,7 +81,7 @@ interface SearchParams {
 interface LastSearchContextResponse {
   diagnostics?: unknown
   params?: Partial<SearchParams>
-  results?: Array<Context | SubtitleInfo>
+  results?: Array<SearchResultContext | SubtitleInfo>
 }
 
 interface AiRecommendStatusData {
@@ -241,7 +251,7 @@ async function fetchLastSearchContext() {
     console.warn('读取上次搜索上下文失败，回退到仅加载结果:', error)
     if (requestId === activeSearchRequestId) searchDiagnostics.value = null
     const results = await api.get('search/last')
-    return (results as unknown as Context[]) || []
+    return (results as unknown as SearchResultContext[]) || []
   }
 }
 
@@ -331,7 +341,13 @@ const hasSearchTags = computed(() => {
 // 是否启用筛选栏动画
 const enableFilterAnimation = ref(true)
 
-// 原始数据列表（未筛选）
+// 版本只来自本人的完整首页快照。切换视图、筛选或续页时保留同一批次的确认状态。
+const resourceItems = shallowRef<ResourceContext[]>([])
+const resourceBatch = ref(0)
+const searchPending = ref(false)
+const hasResourceItems = computed(() => !isSubtitleSearch.value && resourceItems.value.length > 0)
+
+// 原始种子数据（未筛选），顺序与后端的推荐缓存一致
 const rawDataList = ref<Array<Context>>([])
 
 // 原始字幕数据列表
@@ -434,13 +450,18 @@ const streamTotalCount = ref(0)
 const streamPreviewDataList = ref<Array<Context>>([])
 const streamPreviewSubtitleDataList = ref<Array<SubtitleInfo>>([])
 
+const hasSearchResults = computed(() =>
+  isSubtitleSearch.value
+    ? rawSubtitleDataList.value.length > 0
+    : rawDataList.value.length > 0 || hasResourceItems.value,
+)
+
 // 搜索过程中还没有任何可展示结果时，显示骨架卡片，等搜索结束后再切换为空态。
 const isSearchLoading = computed(() => {
-  if (!isSearchProgressVisible.value) return false
-
+  if (!isSearchProgressVisible.value || hasSearchResults.value) return false
   return isSubtitleSearch.value
-    ? rawSubtitleDataList.value.length === 0 && streamPreviewSubtitleDataList.value.length === 0
-    : rawDataList.value.length === 0 && streamPreviewDataList.value.length === 0
+    ? streamPreviewSubtitleDataList.value.length === 0
+    : streamPreviewDataList.value.length === 0
 })
 
 const displayResourceCount = computed(() =>
@@ -464,7 +485,7 @@ let streamHasFilterRejections = false
 
 let pendingStreamItems: Array<Context> = []
 let pendingSubtitleStreamItems: Array<SubtitleInfo> = []
-const streamReplaceBatchCollector = new SearchReplaceBatchCollector<Context>()
+const streamReplaceBatchCollector = new SearchReplaceBatchCollector<SearchResultContext>()
 const subtitleReplaceBatchCollector = new SearchReplaceBatchCollector<SubtitleInfo>()
 let streamFlushTimer: ReturnType<typeof setTimeout> | null = null
 let streamFinalResultApplied = false
@@ -478,6 +499,15 @@ let firstPageResultCount: number | null = null
 function firstSearchResultCount() {
   return firstPageResultCount ?? originalDataList.value.length
 }
+
+// 首页只含扩展来源时，后续追加的站点结果也不在推荐缓存中。
+const canRecommend = computed(
+  () =>
+    aiRecommendEnabled.value &&
+    !isSubtitleSearch.value &&
+    originalDataList.value.length > 0 &&
+    firstSearchResultCount() > 0,
+)
 
 // 续页请求中的来源；该请求的 error 事件要记到这个来源上，下次点击重试原页。
 let continuingSource: SearchSourceProgress | null = null
@@ -746,6 +776,9 @@ function resetSearchResults() {
   streamCandidateCount = 0
   streamHasFilterRejections = false
   musicResultMode.value = 'all'
+  resourceItems.value = []
+  stopAiRecommendPolling()
+  isRecommending.value = false
   rawDataList.value = []
   rawSubtitleDataList.value = []
   originalDataList.value = []
@@ -762,14 +795,14 @@ function resetSearchResults() {
 // 判断当前页面是否已经完成过一次带关键词的空结果搜索，避免 keep-alive 返回时自动重搜。
 // 判断已有结果是否仍在新鲜期内；新鲜期内 KeepAlive 返回直接复用，不再向站点发起整轮搜索。
 function hasFreshSearchResults() {
-  const dataLength = isSubtitleSearch.value ? rawSubtitleDataList.value.length : rawDataList.value.length
-  if (!isRefreshed.value || dataLength === 0 || lastSearchSettledAt === 0) return false
+  if (!isRefreshed.value || !hasSearchResults.value || lastSearchSettledAt === 0) return false
   return Date.now() - lastSearchSettledAt < SILENT_REFRESH_MIN_INTERVAL_MS
 }
 
 function hasLoadedEmptySearchResult() {
-  const dataLength = isSubtitleSearch.value ? rawSubtitleDataList.value.length : rawDataList.value.length
-  return isRefreshed.value && !progressActive.value && dataLength === 0 && hasSearchKeyword(activeSearchParams.value)
+  return (
+    isRefreshed.value && !progressActive.value && !hasSearchResults.value && hasSearchKeyword(activeSearchParams.value)
+  )
 }
 
 // 更新搜索进度
@@ -796,14 +829,27 @@ function updateSearchProgress(eventData: Record<string, unknown>, flushNow: bool
   }
 }
 
-// 设置流式搜索结果
-function setStreamResults(items: Context[], append: boolean = false) {
+// 种子也可能带有统一资源身份，应始终优先按 torrent_info 分流。
+function isTorrentContext(item: SearchResultContext): item is Context {
+  return Boolean(item?.torrent_info)
+}
+
+// 只在完整结果到达后替换扩展候选。站点续页不更新后端的首页快照和推荐索引。
+function setStreamResults(items: SearchResultContext[], append: boolean = false) {
   clearStreamPreviewState()
-  rawDataList.value = items
+  const torrents = items.filter(isTorrentContext)
+  if (append) {
+    originalDataList.value = [...originalDataList.value, ...torrents]
+    if (showingAiResults.value) return
+  } else {
+    resourceItems.value = items.filter(isResourceContext)
+    resourceBatch.value = activeSearchRequestId
+    originalDataList.value = torrents
+  }
+  rawDataList.value = originalDataList.value
   rawSubtitleDataList.value = []
-  originalDataList.value = items
   if (!progressActive.value) {
-    streamTotalCount.value = items.length
+    streamTotalCount.value = rawDataList.value.length + resourceItems.value.length
   }
   isRefreshed.value = true
   applyFilter(append)
@@ -813,6 +859,7 @@ function setStreamResults(items: Context[], append: boolean = false) {
 function setSubtitleStreamResults(items: SubtitleInfo[]) {
   clearStreamPreviewState()
   rawSubtitleDataList.value = items
+  resourceItems.value = []
   rawDataList.value = []
   originalDataList.value = []
   if (!progressActive.value) {
@@ -874,21 +921,12 @@ function applyFilteredEmptyResultMessage(resultCount: number) {
 }
 
 // 完整最终结果到达后原子替换资源列表。
-function applyFinalStreamResults(items: Context[]) {
+function applyFinalStreamResults(items: SearchResultContext[]) {
   streamFinalResultApplied = true
   flushBufferedStreamState()
-  if (loadingNextPage.value) {
-    // 续页接在完整原始结果之后；续页期间切到了智能推荐时只更新原始结果，不改当前显示。
-    items = [...originalDataList.value, ...items]
-    if (showingAiResults.value) {
-      clearStreamPreviewState()
-      originalDataList.value = items
-      return
-    }
-  }
   setStreamResults(items, loadingNextPage.value)
   // 候选全部被过滤规则淘汰时给出友好提示
-  applyFilteredEmptyResultMessage(items.length)
+  applyFilteredEmptyResultMessage(originalDataList.value.length + resourceItems.value.length)
 }
 
 // 应用最终字幕搜索结果
@@ -936,7 +974,7 @@ function handleSearchStreamMessage(eventData: Record<string, unknown>) {
     return
   }
 
-  if (isSearchReplaceBatchEvent<Context | SubtitleInfo>(eventData)) {
+  if (isSearchReplaceBatchEvent<SearchResultContext | SubtitleInfo>(eventData)) {
     if (isSubtitleSearch.value) {
       const completedItems = subtitleReplaceBatchCollector.append(eventData)
       updateSearchProgress(eventData, completedItems !== null)
@@ -973,11 +1011,12 @@ function handleSearchStreamMessage(eventData: Record<string, unknown>) {
   if (eventData.type === 'done') {
     searchDiagnostics.value = normalizeSearchDiagnostics(eventData.diagnostics)
   }
-  const items = Array.isArray(eventData.items) ? (eventData.items as Context[]) : []
+  const items = Array.isArray(eventData.items) ? (eventData.items as SearchResultContext[]) : []
   updateStreamCandidateCount(eventData)
   if (eventData.type === 'append') {
     updateSearchProgress(eventData)
-    appendStreamResults(items)
+    // 站点预览尚未形成可交付的用户快照。
+    appendStreamResults(items.filter(isTorrentContext))
   } else if (eventData.type === 'replace') {
     updateSearchProgress(eventData, true)
     applyFinalStreamResults(items)
@@ -1007,14 +1046,14 @@ async function searchByRequest(params: SearchParams, requestToken: string | unde
   if (params.result_type === 'subtitle') {
     setSubtitleStreamResults(items as SubtitleInfo[])
   } else {
-    setStreamResults(items as Context[])
+    setStreamResults(items as SearchResultContext[])
   }
   return true
 }
 
 // 静默刷新使用普通请求，保留当前结果直到新数据完整返回，避免返回页面时露出搜索进度态。
 async function requestSearchResults(params: SearchParams, requestToken?: string) {
-  let result: Array<Context | SubtitleInfo>
+  let result: Array<SearchResultContext | SubtitleInfo>
   const isMediaSearch = hasValidMediaIdentity(params)
   if (params.result_type === 'subtitle' && isMediaSearch) {
     result = await api.get(`search/subtitle/media/${encodeURIComponent(params.media_id)}`, {
@@ -1199,8 +1238,8 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
     rememberSearchParams(currentSearchParams)
   }
   const requestToken = options.force || hasSearchKeyword(currentSearchParams) ? createSearchRequestToken() : undefined
-  const hasCurrentResults = isSubtitleSearch.value ? rawSubtitleDataList.value.length > 0 : rawDataList.value.length > 0
-  const silentRefresh = Boolean(options.silent && isRefreshed.value && hasCurrentResults)
+  const silentRefresh = Boolean(options.silent && isRefreshed.value && hasSearchResults.value)
+  searchPending.value = true
 
   try {
     enableFilterAnimation.value = true
@@ -1211,11 +1250,11 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
       if (activeSearchParams.value.result_type === 'subtitle') {
         setSubtitleStreamResults((results || []) as SubtitleInfo[])
       } else {
-        setStreamResults((results || []) as Context[])
+        setStreamResults((results || []) as SearchResultContext[])
       }
     } else if (silentRefresh) {
       // keep-alive 重新进入时后台刷新，旧结果继续显示，等新结果完整返回后一次性替换。
-      let results: Array<Context | SubtitleInfo>
+      let results: Array<SearchResultContext | SubtitleInfo>
       try {
         results = await requestSearchResults(currentSearchParams, requestToken)
       } catch (error) {
@@ -1225,6 +1264,8 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
       }
       if (requestId !== activeSearchRequestId) return
       if (results.length === 0) {
+        // 新快照已不含旧版本，不能再提交；站点种子继续沿用静默刷新策略。
+        resourceItems.value = []
         // 后台静默刷新只用于更新做种数等信息；站点限流或超时返回空列表时保留已有结果，
         // 避免用户离开再回来后结果被清空。显式「重新搜索」仍会按新结果替换。
         errorDescription.value = t('resource.noResourceFound')
@@ -1237,7 +1278,7 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
       if (currentSearchParams.result_type === 'subtitle') {
         setSubtitleStreamResults(results as SubtitleInfo[])
       } else {
-        setStreamResults(results as Context[])
+        setStreamResults(results as SearchResultContext[])
       }
     } else {
       resetSearchResults()
@@ -1278,6 +1319,8 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
     stopLoadingProgress()
     isRefreshed.value = true
     return Promise.reject(error)
+  } finally {
+    if (requestId === activeSearchRequestId) searchPending.value = false
   }
 }
 
@@ -1372,7 +1415,8 @@ async function startAiRecommend(force: boolean = false) {
   console.log('启动智能推荐', force ? '(强制)' : '')
 
   // 首次或强制时，先发送一个启动任务的请求
-  if (!(await sendInitialRequest(force))) return
+  const requestId = activeSearchRequestId
+  if (!(await sendInitialRequest(force)) || requestId !== activeSearchRequestId) return
 
   // 然后开始 check_only 轮询
   startAiRecommendPolling()
@@ -1528,9 +1572,11 @@ async function reRecommend() {
 
 // 检查智能推荐状态（页面初始化时调用一次）
 async function checkAiRecommendStatus() {
+  const requestId = activeSearchRequestId
   try {
     // 首次检查时使用 check_only 模式
     const data = await api.post<AiRecommendStatusData>('search/recommend', { check_only: true }, { feedback: 'silent' })
+    if (requestId !== activeSearchRequestId) return
     const status = data.status
 
     // 状态检查只是初始化已有推荐结果，非禁用状态下即使后端暂无历史状态也不应锁住按钮
@@ -1553,6 +1599,7 @@ async function checkAiRecommendStatus() {
       }
     }
   } catch (error) {
+    if (requestId !== activeSearchRequestId) return
     console.error('检查AI状态失败:', error)
     // 检查失败不影响用户手动发起智能推荐，避免按钮永久不可用
     aiStatusChecked.value = true
@@ -1568,6 +1615,7 @@ const hasData = computed(() => {
     return rawSubtitleDataList.value.length > 0
   }
 
+  if (hasResourceItems.value && !showingAiResults.value) return true
   if (progressActive.value) {
     return streamPreviewDataList.value.length > 0 || rawDataList.value.length > 0
   }
@@ -1629,13 +1677,7 @@ const musicResultEmptyDescription = computed(() =>
 // 使用 watchEffect 确保计算属性变化时立即响应
 watchEffect(() => {
   // 需要满足：AI 功能启用、数据已加载、尚未检查
-  if (
-    aiRecommendEnabled.value &&
-    !isSubtitleSearch.value &&
-    originalDataList.value.length > 0 &&
-    !progressActive.value &&
-    !aiStatusChecked.value
-  ) {
+  if (canRecommend.value && !progressActive.value && !aiStatusChecked.value) {
     void checkAiRecommendStatus()
   }
 })
@@ -1715,23 +1757,14 @@ useNativePageHeader({
     {
       title: t('resource.aiRecommend'),
       icon: 'mdi-check-decagram-outline',
-      show:
-        showResultHeader.value &&
-        !isSubtitleSearch.value &&
-        aiRecommendEnabled.value &&
-        originalDataList.value.length > 0,
+      show: showResultHeader.value && canRecommend.value,
       disabled: isRecommending.value || !aiStatusChecked.value,
       action: toggleAiRecommend,
     },
     {
       title: t('resource.reRecommend'),
       icon: 'mdi-refresh',
-      show:
-        showResultHeader.value &&
-        !isSubtitleSearch.value &&
-        aiRecommendEnabled.value &&
-        originalDataList.value.length > 0 &&
-        (aiRecommended.value || isRecommending.value),
+      show: showResultHeader.value && canRecommend.value && (aiRecommended.value || isRecommending.value),
       loading: isRecommending.value,
       disabled: !aiStatusChecked.value,
       action: reRecommend,
@@ -1856,11 +1889,7 @@ useNativePageHeader({
         </IconBtn>
 
         <!-- AI操作按钮组 -->
-        <div
-          v-if="!isSubtitleSearch && aiRecommendEnabled && originalDataList.length > 0"
-          class="ai-action-group"
-          :class="{ 'ai-action-group--active': showingAiResults }"
-        >
+        <div v-if="canRecommend" class="ai-action-group" :class="{ 'ai-action-group--active': showingAiResults }">
           <VBtn
             :variant="showingAiResults ? 'tonal' : 'text'"
             :color="showingAiResults ? 'primary' : 'gray'"
@@ -1904,6 +1933,15 @@ useNativePageHeader({
 
     <!-- 搜索结果 -->
     <div v-if="isRefreshed && hasData" class="search-results-container">
+      <ResourceResults
+        v-if="hasResourceItems"
+        v-show="!showingAiResults"
+        :key="resourceBatch"
+        class="mb-3"
+        :items="resourceItems"
+        :view-type="viewType"
+        :busy="searchPending || showingAiResults"
+      />
       <div v-if="hasMusicCandidates && !progressActive" class="app-filter-bar app-filter-bar--compact mb-3">
         <VTabs v-model="musicResultMode" density="compact">
           <VTab value="all">{{ t('torrent.musicMatch.all') }}</VTab>
@@ -1913,7 +1951,7 @@ useNativePageHeader({
       </div>
       <!-- 筛选栏 -->
       <TorrentFilterBar
-        v-if="!progressActive && !isSubtitleSearch"
+        v-if="!progressActive && !isSubtitleSearch && rawDataList.length > 0"
         :filter-form="torrentFilter.filterForm"
         :filter-options="torrentFilter.filterOptions"
         :sort-field="torrentFilter.sortField.value"
@@ -1989,7 +2027,11 @@ useNativePageHeader({
           </div>
 
           <!-- 列表视图模式 -->
-          <div v-else-if="viewType === 'row'">
+          <div
+            v-else-if="
+              viewType === 'row' && (isSubtitleSearch || streamPreviewDataList.length || visibleRowDataList.length)
+            "
+          >
             <VCard
               class="resource-list-container"
               :class="{ 'resource-list-container--desktop': isDesktopLayout }"

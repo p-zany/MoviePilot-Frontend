@@ -200,6 +200,7 @@ function openSearchSiteDialog() {
     {
       sites: allSites.value,
       selected: selectedSites.value,
+      allowAllSources: props.media?.type === '电影',
     },
     {
       search: searchSites,
@@ -448,6 +449,8 @@ async function clickSearch() {
   if (allSites.value?.length > 0) {
     openSearchSiteDialog()
   } else {
+    // 没有可用站点时，历史站点偏好不能阻止电影插件来源参与。
+    if (props.media?.type === '电影') selectedSites.value = []
     handleSearch()
   }
 }

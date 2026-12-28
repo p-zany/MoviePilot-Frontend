@@ -17,6 +17,8 @@ const props = defineProps({
   selected: Array as PropType<number[]>,
   // 原生独立搜索页先确认选择，再通过页面主按钮搜索。
   selectionOnly: Boolean,
+  // 电影资源可搜索宿主默认站点和已启用的插件来源；显式勾选仍只查站点。
+  allowAllSources: Boolean,
 })
 
 // 定义事件
@@ -183,6 +185,15 @@ const filteredSites = computed(() => {
 
       <VCardActions class="app-dialog-actions">
         <VSpacer />
+        <VBtn
+          v-if="allowAllSources && !selectionOnly"
+          color="primary"
+          variant="tonal"
+          prepend-icon="mdi-layers-search-outline"
+          @click="emit('search', [])"
+        >
+          {{ t('dialog.searchSite.allSources') }}
+        </VBtn>
         <VBtn
           color="primary"
           variant="flat"

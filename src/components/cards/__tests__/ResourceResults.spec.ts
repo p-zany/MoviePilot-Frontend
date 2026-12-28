@@ -1,0 +1,158 @@
+import type { ResourceContext } from '@/api/types'
+import ResourceResults from '@/components/cards/ResourceResults.vue'
+import { useUserStore } from '@/stores'
+import { fireEvent, screen, waitFor, within } from '@testing-library/vue'
+import { flushPromises } from '@vue/test-utils'
+import { apiFailureJson, apiJson } from '@tests/support/msw/response'
+import { server } from '@tests/support/msw/server'
+import { renderWithProviders } from '@tests/support/render'
+import { HttpResponse, http } from 'msw'
+import { describe, expect, it, vi } from 'vitest'
+
+const endpoint = 'http://localhost/api/v1/download/resource'
+const delivered = { download_id: 'resource:' + 'a'.repeat(64), requires_confirmation: false }
+
+function version(id: string, downloadable = true): ResourceContext {
+  return {
+    torrent_info: null,
+    resource: {
+      type_id: 'youtube.video',
+      source_id: 'youtube',
+      resource_id: id,
+      media_type: '电影',
+      media_source: 'themoviedb',
+      media_id: '1396',
+      title: '镜子 (1975)',
+      duration_seconds: 6367,
+      can_download: downloadable,
+      registration_id: 'batch',
+      attributes: { channel: 'Mosfilm', verified: true },
+    },
+  }
+}
+
+const items = [version('Mbj0ZTqVgOg'), version('NrMINC5xjMs')]
+
+async function renderResults(superUser = true) {
+  return renderWithProviders(ResourceResults, {
+    props: { items, busy: false, viewType: 'card' },
+    initialState: { user: { userID: 810, superUser }, auth: { token: 'test-session' } },
+  })
+}
+
+async function choose(index = 1) {
+  const article = screen.getAllByRole('article')[index]
+  await fireEvent.click(within(article).getByRole('button', { name: /下载 STRM|重试/ }))
+  return within(await screen.findByRole('dialog'))
+}
+
+async function confirm() {
+  const dialog = await choose()
+  await fireEvent.click(dialog.getByRole('button', { name: '确认入库' }))
+}
+
+describe('在线视频版本选择', () => {
+  it('同名版本分开确认，仅提交所选版本六个字段，切换列表或重排不串状态', async () => {
+    const submitted = vi.fn()
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        submitted(await request.json())
+        return apiJson(delivered)
+      }),
+    )
+    const { rerender } = await renderResults()
+    const articles = screen.getAllByRole('article')
+    expect(articles).toHaveLength(2)
+    const second = within(articles[1])
+    for (const text of ['YouTube', 'Mosfilm', '1:46:07', '镜子 (1975)', '版本 NrMINC5xjMs']) {
+      expect(second.getByText(text)).toBeVisible()
+    }
+    expect(second.getByTitle('已认证频道')).toBeInTheDocument()
+    const dialog = await choose()
+    expect(dialog.getByText('版本 NrMINC5xjMs')).toBeVisible()
+    expect(dialog.getByText(/TMDb 1396/)).toBeVisible()
+    expect(dialog.queryByText(/下载器/)).not.toBeInTheDocument()
+    await fireEvent.click(dialog.getByRole('button', { name: '取消' }))
+    expect(submitted).not.toHaveBeenCalled()
+    await confirm()
+    expect(await second.findByText('已入库')).toBeVisible()
+    expect(submitted).toHaveBeenCalledExactlyOnceWith({
+      type_id: 'youtube.video',
+      source_id: 'youtube',
+      resource_id: 'NrMINC5xjMs',
+      media_source: 'themoviedb',
+      media_type: '电影',
+      media_id: '1396',
+    })
+    await rerender({ items: [...items].reverse(), viewType: 'row' })
+    const [selected, other] = screen.getAllByRole('article')
+    expect(within(selected).getByText('已入库')).toBeVisible()
+    expect(within(other).getByRole('button', { name: /下载 STRM/ })).toBeEnabled()
+  })
+
+  it('普通用户和未配置来源都不能提交，搜索进行中和账号变更会关闭确认', async () => {
+    const { rerender } = await renderResults(false)
+    expect(screen.getAllByText('仅管理员可入库')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /下载 STRM/ })).toBeNull()
+    useUserStore().superUser = true
+    await rerender({ items: [version('Mbj0ZTqVgOg', false), items[1]] })
+    expect(screen.getByText('此来源暂不支持入库')).toBeVisible()
+    await choose()
+    await rerender({ busy: true })
+    await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
+    expect(screen.getByRole('button', { name: /下载 STRM/ })).toBeDisabled()
+    await rerender({ busy: false })
+    await choose()
+    useUserStore().userID = 811
+    await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
+  })
+
+  it('提交期间锁定选择，旧搜索回执不能写到后来重新出现的同一版本', async () => {
+    const submitted = vi.fn()
+    let resume!: () => void
+    const pause = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    server.use(
+      http.post(endpoint, async () => {
+        submitted()
+        await pause
+        return apiJson(delivered)
+      }),
+    )
+    const { rerender } = await renderResults()
+    await confirm()
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce())
+    const buttons = screen.getAllByRole('button', { name: /下载 STRM/ })
+    expect(buttons[0]).toBeDisabled()
+    await fireEvent.click(buttons[0])
+    await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
+    await rerender({ items: [items[0]] })
+    await rerender({ items })
+    resume()
+    await flushPromises()
+    expect(screen.queryByText('已入库')).toBeNull()
+    expect(screen.getAllByRole('button', { name: /下载 STRM/ })[1]).toBeEnabled()
+  })
+
+  it('失败、缺少回执和权限拒绝均不能报告成功，也不透传错误内容；允许明确重试', async () => {
+    const replies = [
+      apiFailureJson('原始错误正文'),
+      apiJson(null),
+      apiJson({ download_id: 'wrong-id' }),
+      apiJson({ ...delivered, requires_confirmation: true }),
+      HttpResponse.json({ detail: '原始错误正文' }, { status: 403 }),
+      apiJson(delivered),
+    ]
+    server.use(http.post(endpoint, () => replies.shift()))
+    await renderResults()
+    for (const error of [/未能确认入库/, /未能确认入库/, /未能确认入库/, /未能确认入库/, /无权入库/]) {
+      await confirm()
+      expect(await screen.findByRole('alert')).toHaveTextContent(error)
+      expect(screen.queryByText(/原始错误正文|已入库/)).toBeNull()
+    }
+    await confirm()
+    expect(await screen.findByText('已入库')).toBeVisible()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})

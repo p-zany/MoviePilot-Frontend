@@ -1961,8 +1961,51 @@ export interface MetaInfo {
   apply_words: string[]
 }
 
-// 上下文信息
+/** 宿主检索的一条资源。同一媒体可有多个来源，每个来源内按资源编号区分版本。 */
+export interface SearchResource {
+  type_id: string
+  source_id: string
+  resource_id: string
+  title: string
+  duration_seconds?: number | null
+  resolution?: string | null
+  attributes?: Record<string, unknown>
+  media_source?: MediaDataSource | null
+  media_type?: string | null
+  media_id?: string | null
+  season?: number | null
+  episodes?: number[]
+  /** 只反映搜索当时的交付能力，下载时宿主仍会验证账号、最近一次搜索与注册批次。 */
+  can_download?: boolean
+  registration_id?: string
+}
+
+/** 仅含扩展来源候选的行，不能传入种子筛选器、推荐或下载器。 */
+export interface ResourceContext {
+  resource: SearchResource
+  torrent_info?: null
+  media_info?: MediaInfo | null
+  meta_info?: MetaInfo | null
+  media_info_is_target?: boolean
+  resource_source?: string
+}
+
+/** 搜索结果保留原有种子上下文，进入种子业务逻辑前先分流扩展候选。 */
+export type SearchResultContext = Context | ResourceContext
+
+/** 原生电影下载只接受搜索结果中的六项身份，不能透传完整资源对象。 */
+export interface ResourceDownloadSelection {
+  type_id: string
+  source_id: string
+  resource_id: string
+  media_source: 'themoviedb'
+  media_type: '电影'
+  media_id: string
+}
+
+// 种子上下文，可能同时带有内置 BT 资源身份。
 export interface Context {
+  resource?: SearchResource | null
   // 元信息
   meta_info: MetaInfo
   // 媒体信息

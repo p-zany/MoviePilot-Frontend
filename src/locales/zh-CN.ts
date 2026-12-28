@@ -2233,6 +2233,20 @@ export default {
     },
   },
   resource: {
+    online: {
+      title: '在线视频',
+      verified: '已认证频道',
+      version: '版本 {id}',
+      download: '下载 STRM',
+      confirm: '确认入库',
+      hint: 'MoviePilot 将为此版本生成 STRM 文件并整理到电影库。',
+      unavailable: '此来源暂不支持入库',
+      adminOnly: '仅管理员可入库',
+      pending: '正在入库',
+      success: '已入库',
+      failed: '未能确认入库。请先核对整理历史和电影库设置，再重新搜索或重试。',
+      denied: '无权入库，请使用管理员账号登录。',
+    },
     diagnostics: {
       page: '本页搜索情况',
       search: '本次搜索情况',
@@ -4857,6 +4871,7 @@ export default {
       searchWithSource: '使用 {source} 搜索',
     },
     searchSite: {
+      allSources: '全部来源',
       selectSites: '选择站点',
       siteSearch: '站点搜索',
       searchAllSites: '已选择 {selected}/{total} 个站点',
