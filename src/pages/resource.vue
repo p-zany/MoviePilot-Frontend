@@ -13,8 +13,9 @@ import type {
   SearchSourcePage,
   SubtitleInfo,
 } from '@/api/types'
-import { isResourceContext } from '@/utils/resourceDownload'
+import { isResourceContext, resourceVersionKey } from '@/utils/resourceDownload'
 import ResourceResults from '@/components/cards/ResourceResults.vue'
+import OnlineResourceCard from '@/components/cards/OnlineResourceCard.vue'
 import TorrentCard from '@/components/cards/TorrentCard.vue'
 import TorrentItem from '@/components/cards/TorrentItem.vue'
 import SubtitleCard from '@/components/cards/SubtitleCard.vue'
@@ -346,6 +347,7 @@ const resourceItems = shallowRef<ResourceContext[]>([])
 const resourceBatch = ref(0)
 const searchPending = ref(false)
 const hasResourceItems = computed(() => !isSubtitleSearch.value && resourceItems.value.length > 0)
+const hasFilteredTorrents = computed(() => torrentFilter.getFilteredIndices().length > 0)
 
 // 原始种子数据（未筛选），顺序与后端的推荐缓存一致
 const rawDataList = ref<Array<Context>>([])
@@ -376,8 +378,13 @@ function matchesMusicMode(context: Context) {
   )
 }
 
-const visibleRowDataList = computed(() => filteredRowDataList.value.filter(matchesMusicMode))
-const visibleCardDataList = computed(() => filteredCardDataList.value.filter(matchesMusicMode))
+// 仅在展示层混排，保留种子的分组和原始推荐索引。
+const visibleRowDataList = computed(() =>
+  torrentFilter.mergeResults(filteredRowDataList.value.filter(matchesMusicMode)),
+)
+const visibleCardDataList = computed(() =>
+  torrentFilter.mergeResults(filteredCardDataList.value.filter(matchesMusicMode)),
+)
 const hasVisibleMusicResults = computed(() =>
   viewType.value === 'row' ? visibleRowDataList.value.length > 0 : visibleCardDataList.value.length > 0,
 )
@@ -473,7 +480,10 @@ const displayResourceCount = computed(() =>
         ? torrentFilter.totalFilteredCount.value
         : viewType.value === 'row'
           ? visibleRowDataList.value.length
-          : visibleCardDataList.value.reduce((count, item) => count + 1 + (item.more?.length || 0), 0),
+          : visibleCardDataList.value.reduce(
+              (count, item) => count + 1 + (isResourceContext(item) ? 0 : item.more?.length || 0),
+              0,
+            ),
 )
 
 // 搜索中只显示进度区域，避免结果抬头和进度条同时占用顶部空间。
@@ -500,13 +510,14 @@ function firstSearchResultCount() {
   return firstPageResultCount ?? originalDataList.value.length
 }
 
-// 首页只含扩展来源时，后续追加的站点结果也不在推荐缓存中。
+// 首页只含在线结果时，续页种子不在推荐缓存中；筛选仅命中在线版本时也隐藏推荐入口。
 const canRecommend = computed(
   () =>
     aiRecommendEnabled.value &&
     !isSubtitleSearch.value &&
     originalDataList.value.length > 0 &&
-    firstSearchResultCount() > 0,
+    firstSearchResultCount() > 0 &&
+    (showingAiResults.value || hasFilteredTorrents.value),
 )
 
 // 续页请求中的来源；该请求的 error 事件要记到这个来源上，下次点击重试原页。
@@ -542,10 +553,11 @@ watch([() => torrentFilter.sortField.value, () => torrentFilter.sortType.value],
 function applyFilter(append: boolean = false) {
   if (isSubtitleSearch.value) return
 
+  const online = showingAiResults.value ? [] : resourceItems.value
   if (viewType.value === 'row') {
-    filteredRowDataList.value = torrentFilter.filterRowData(rawDataList.value, append)
+    filteredRowDataList.value = torrentFilter.filterRowData(rawDataList.value, append, online)
   } else {
-    filteredCardDataList.value = torrentFilter.filterCardData(rawDataList.value, append)
+    filteredCardDataList.value = torrentFilter.filterCardData(rawDataList.value, append, online)
   }
 }
 
@@ -936,8 +948,9 @@ function applyFinalSubtitleStreamResults(items: SubtitleInfo[]) {
   setSubtitleStreamResults(items)
 }
 
-// 组件键包含展示位置，重复记录也能分别渲染。
-function getTorrentItemKey(item: Context, index: number) {
+// 在线版本按身份复用，重复的种子记录按位置分别渲染。
+function getSearchResultKey(item: SearchResultContext, index: number) {
+  if (isResourceContext(item)) return resourceVersionKey(item)
   const key =
     item.torrent_info?.page_url ||
     item.torrent_info?.enclosure ||
@@ -1265,7 +1278,10 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
       if (requestId !== activeSearchRequestId) return
       if (results.length === 0) {
         // 新快照已不含旧版本，不能再提交；站点种子继续沿用静默刷新策略。
-        resourceItems.value = []
+        if (hasResourceItems.value) {
+          resourceItems.value = []
+          applyFilter()
+        }
         // 后台静默刷新只用于更新做种数等信息；站点限流或超时返回空列表时保留已有结果，
         // 避免用户离开再回来后结果被清空。显式「重新搜索」仍会按新结果替换。
         errorDescription.value = t('resource.noResourceFound')
@@ -1615,7 +1631,7 @@ const hasData = computed(() => {
     return rawSubtitleDataList.value.length > 0
   }
 
-  if (hasResourceItems.value && !showingAiResults.value) return true
+  if (torrentFilter.filteredResources.value.length) return true
   if (progressActive.value) {
     return streamPreviewDataList.value.length > 0 || rawDataList.value.length > 0
   }
@@ -1931,18 +1947,14 @@ useNativePageHeader({
       :diagnostics="searchDiagnostics"
     />
 
-    <!-- 搜索结果 -->
-    <div v-if="isRefreshed && hasData" class="search-results-container">
-      <ResourceResults
-        v-if="hasResourceItems"
-        v-show="!showingAiResults"
-        :key="resourceBatch"
-        class="mb-3"
-        :items="resourceItems"
-        :view-type="viewType"
-        :busy="searchPending || showingAiResults"
-      />
-      <div v-if="hasMusicCandidates && !progressActive" class="app-filter-bar app-filter-bar--compact mb-3">
+    <!-- 筛选为空、切换视图或进入智能推荐时仍保留该批次的在线版本回执。 -->
+    <ResourceResults
+      v-if="isRefreshed"
+      :key="hasResourceItems ? resourceBatch : 0"
+      :items="resourceItems"
+      :busy="searchPending || showingAiResults"
+    >
+      <div v-if="hasData && hasMusicCandidates && !progressActive" class="app-filter-bar app-filter-bar--compact mb-3">
         <VTabs v-model="musicResultMode" density="compact">
           <VTab value="all">{{ t('torrent.musicMatch.all') }}</VTab>
           <VTab value="exact">{{ t('torrent.musicMatch.exact') }}</VTab>
@@ -1951,7 +1963,8 @@ useNativePageHeader({
       </div>
       <!-- 筛选栏 -->
       <TorrentFilterBar
-        v-if="!progressActive && !isSubtitleSearch && rawDataList.length > 0"
+        v-if="hasData && !progressActive && !isSubtitleSearch"
+        :online-only="!hasFilteredTorrents"
         :filter-form="torrentFilter.filterForm"
         :filter-options="torrentFilter.filterOptions"
         :sort-field="torrentFilter.sortField.value"
@@ -1970,8 +1983,11 @@ useNativePageHeader({
       />
 
       <!-- 视图切换区域 -->
-      <VFadeTransition v-if="!hasMusicCandidates || hasVisibleMusicResults || progressActive" mode="out-in">
-        <div :key="viewType">
+      <VFadeTransition
+        v-if="hasData && (!hasMusicCandidates || hasVisibleMusicResults || progressActive)"
+        mode="out-in"
+      >
+        <div :key="viewType" class="search-results-container">
           <!-- 卡片视图模式 -->
           <div v-if="viewType === 'card'">
             <div
@@ -2008,7 +2024,7 @@ useNativePageHeader({
             >
               <TorrentCard
                 v-for="(item, index) in streamPreviewDataList"
-                :key="getTorrentItemKey(item, index)"
+                :key="getSearchResultKey(item, index)"
                 :torrent="item"
                 class="stream-result-item"
               />
@@ -2016,12 +2032,19 @@ useNativePageHeader({
             <ProgressiveCardGrid
               v-else-if="visibleCardDataList.length > 0"
               :items="visibleCardDataList"
-              :get-item-key="getTorrentItemKey"
+              :get-item-key="getSearchResultKey"
               :min-item-width="300"
               :estimated-item-height="400"
             >
               <template #default="{ item }">
-                <TorrentCard :torrent="item" :more="item.more" :target-music-type="activeSearchParams.music_type" />
+                <OnlineResourceCard v-if="isResourceContext(item)" :item="item" view-type="card" />
+                <TorrentCard
+                  v-else
+                  :torrent="item"
+                  :more="item.more"
+                  :show-resource-type="hasResourceItems && !showingAiResults"
+                  :target-music-type="activeSearchParams.music_type"
+                />
               </template>
             </ProgressiveCardGrid>
           </div>
@@ -2100,7 +2123,7 @@ useNativePageHeader({
               >
                 <div
                   v-for="(item, index) in streamPreviewDataList"
-                  :key="getTorrentItemKey(item, index)"
+                  :key="getSearchResultKey(item, index)"
                   class="stream-result-item resource-list-row"
                   :class="{
                     'resource-list-row--divided': index < streamPreviewDataList.length - 1,
@@ -2117,7 +2140,7 @@ useNativePageHeader({
                   :gap="isDesktopLayout ? 0 : 8"
                   :estimated-item-height="240"
                   :overscan-rows="6"
-                  :get-item-key="getTorrentItemKey"
+                  :get-item-key="getSearchResultKey"
                 >
                   <template #default="{ item, index }">
                     <div
@@ -2129,7 +2152,13 @@ useNativePageHeader({
                             : item !== visibleRowDataList[visibleRowDataList.length - 1],
                       }"
                     >
-                      <TorrentItem :torrent="item" :target-music-type="activeSearchParams.music_type" />
+                      <OnlineResourceCard v-if="isResourceContext(item)" :item="item" view-type="row" />
+                      <TorrentItem
+                        v-else
+                        :torrent="item"
+                        :show-resource-type="hasResourceItems && !showingAiResults"
+                        :target-music-type="activeSearchParams.music_type"
+                      />
                       <VDivider
                         v-if="
                           !isDesktopLayout &&
@@ -2148,51 +2177,51 @@ useNativePageHeader({
         </div>
       </VFadeTransition>
       <ResourceSearchEmptyState
-        v-else
+        v-else-if="hasData"
         :title="musicResultEmptyTitle"
         :description="musicResultEmptyDescription"
         icon="mdi-music-note-search-outline"
       />
-    </div>
 
-    <!-- 无数据显示 -->
-    <ResourceSearchEmptyState
-      v-else-if="isRefreshed && !progressActive"
-      class="resource-page-empty-state"
-      :title="resultEmptyTitle"
-      :description="resultEmptyDescription"
-      :query="emptySearchQuery"
-      :icon="hasActiveTorrentFilters ? 'mdi-filter-off-outline' : 'mdi-database-search-outline'"
-    >
-      <template #actions>
-        <VBtn
-          v-if="hasActiveTorrentFilters"
-          color="primary"
-          variant="tonal"
-          prepend-icon="mdi-filter-off-outline"
-          @click="handleClearAllFilters"
-        >
-          {{ t('torrent.clearFilters') }}
-        </VBtn>
-        <VBtn
-          v-else-if="hasRefreshableSearch"
-          color="primary"
-          variant="tonal"
-          prepend-icon="mdi-refresh"
-          :loading="isRefreshing"
-          :disabled="isRefreshing"
-          @click="refreshSearch"
-        >
-          {{ t('resource.refreshSearch') }}
-        </VBtn>
-        <VBtn v-if="!hasActiveTorrentFilters" variant="tonal" color="default" prepend-icon="mdi-home-outline" to="/">
-          {{ t('resource.backToHome') }}
-        </VBtn>
-      </template>
-    </ResourceSearchEmptyState>
+      <!-- 无数据显示 -->
+      <ResourceSearchEmptyState
+        v-else-if="!progressActive"
+        class="resource-page-empty-state"
+        :title="resultEmptyTitle"
+        :description="resultEmptyDescription"
+        :query="emptySearchQuery"
+        :icon="hasActiveTorrentFilters ? 'mdi-filter-off-outline' : 'mdi-database-search-outline'"
+      >
+        <template #actions>
+          <VBtn
+            v-if="hasActiveTorrentFilters"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-filter-off-outline"
+            @click="handleClearAllFilters"
+          >
+            {{ t('torrent.clearFilters') }}
+          </VBtn>
+          <VBtn
+            v-else-if="hasRefreshableSearch"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-refresh"
+            :loading="isRefreshing"
+            :disabled="isRefreshing"
+            @click="refreshSearch"
+          >
+            {{ t('resource.refreshSearch') }}
+          </VBtn>
+          <VBtn v-if="!hasActiveTorrentFilters" variant="tonal" color="default" prepend-icon="mdi-home-outline" to="/">
+            {{ t('resource.backToHome') }}
+          </VBtn>
+        </template>
+      </ResourceSearchEmptyState>
+    </ResourceResults>
 
     <!-- 初始加载状态 -->
-    <LoadingBanner v-else-if="!isRefreshed && !isSearchLoading" />
+    <LoadingBanner v-else-if="!isSearchLoading" />
 
     <div v-if="searchPagination.can_continue" class="d-flex justify-center my-4">
       <VBtn

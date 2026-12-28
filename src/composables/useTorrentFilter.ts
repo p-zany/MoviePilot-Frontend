@@ -1,10 +1,29 @@
-import type { Context } from '@/api/types'
+import type { Context, ResourceContext, SearchResultContext } from '@/api/types'
+import { isResourceContext, resourceSourceName } from '@/utils/resourceDownload'
 import { getTorrentTitle, isMusicResource, isUnconfirmedResource } from '@/utils/torrent'
 import { cloneDeepWith } from 'lodash-es'
 import { useI18n } from 'vue-i18n'
 
 // 站点明确标注的字幕类型，选项与资源卡片上的标签保持一致。
 const subtitleLabels = new Set(['中字', '特效'])
+
+const filterIcons: Record<string, string> = {
+  resourceType: 'mdi-shape-outline',
+  site: 'mdi-server-network',
+  season: 'mdi-television-classic',
+  freeState: 'mdi-gift-outline',
+  resolution: 'mdi-monitor-screenshot',
+  videoCode: 'mdi-video-vintage',
+  edition: 'mdi-quality-high',
+  releaseGroup: 'mdi-account-group-outline',
+  webSource: 'mdi-television-play',
+  subtitle: 'mdi-subtitles-outline',
+}
+
+/** 筛选栏、单项与综合筛选弹窗共用同一套分类图标。 */
+export function getFilterIcon(key: string) {
+  return filterIcons[key] || 'mdi-filter-variant'
+}
 
 /** 卡片视图中的资源及同组备选资源。 */
 interface SearchTorrent extends Context {
@@ -31,6 +50,7 @@ export function useTorrentFilter() {
 
   // 过滤表单
   const filterForm: Record<string, string[]> = reactive({
+    resourceType: [] as string[],
     site: [] as string[],
     season: [] as string[],
     releaseGroup: [] as string[],
@@ -44,6 +64,7 @@ export function useTorrentFilter() {
 
   // 统一存储过滤选项
   const filterOptions: Record<string, string[]> = reactive({
+    resourceType: [] as string[],
     site: [] as string[],
     season: [] as string[],
     freeState: [] as string[],
@@ -62,6 +83,7 @@ export function useTorrentFilter() {
 
   // 过滤项映射
   const filterTitles: Record<string, string> = {
+    resourceType: t('resource.online.type'),
     site: t('torrent.filterSite'),
     season: t('torrent.filterSeason'),
     webSource: t('torrent.filterWebSource'),
@@ -82,14 +104,18 @@ export function useTorrentFilter() {
     publishTime: t('torrent.sortPublishTime'),
   }
 
-  // 筛选后数据的原始索引列表
+  // 只有种子参与推荐索引，扩展版本直接保留宿主快照，不计入种子分组。
   const filteredIndices = ref<number[]>([])
-
-  // 筛选后的总数量
-  const totalFilteredCount = ref(0)
+  const filteredResources = shallowRef<ResourceContext[]>([])
+  const totalFilteredCount = computed(() => filteredIndices.value.length + filteredResources.value.length)
+  // 记录本轮排序中可混排的种子卡片或行数，续页只在已展示结果后追加。
+  const initialTorrentCount = ref(0)
+  const torrentLabel = t('resource.online.torrent')
+  const onlineLabel = t('resource.online.title')
 
   // 各筛选维度对应的资源字段读取器，选项收集与结果筛选共用同一来源
   const filterValueGetters: Record<string, (data: Context) => string | string[] | undefined> = {
+    resourceType: () => torrentLabel,
     site: data => data.torrent_info?.site_name,
     season: data => data.meta_info?.season_episode,
     releaseGroup: data => data.meta_info?.resource_team,
@@ -100,11 +126,17 @@ export function useTorrentFilter() {
     webSource: data => data.meta_info?.web_source,
     subtitle: data => data.torrent_info?.labels?.filter(label => subtitleLabels.has(label)),
   }
+  // 在线结果仅使用来源明确声明的字段，不从目标影片的 meta_info 推断版本或促销等信息。
+  const onlineGetters: Record<string, (data: ResourceContext) => string | null | undefined> = {
+    resourceType: () => onlineLabel,
+    site: data => resourceSourceName(data.resource),
+    resolution: data => data.resource.resolution,
+  }
   const filterKeys = Object.keys(filterValueGetters)
 
   /** 将单值元数据和多值字幕标签统一为候选值，供联动选项与匹配共用。 */
-  function getFilterValues(key: string, data: Context): string[] {
-    const value = filterValueGetters[key](data)
+  function getFilterValues(key: string, data: SearchResultContext): string[] {
+    const value = data.torrent_info ? filterValueGetters[key](data) : onlineGetters[key]?.(data)
     return Array.isArray(value) ? value : value ? [value] : []
   }
 
@@ -176,13 +208,13 @@ export function useTorrentFilter() {
   const match = (filter: Array<string>, values: string[]) =>
     filter.length === 0 || values.some(value => filter.includes(value))
 
-  /** 搜索结果必须同时包含可展示的元数据和种子信息。 */
-  function isRenderableContext(data: Context | null | undefined): data is Context {
+  /** 种子结果必须同时包含可展示的元数据和种子信息。 */
+  function isRenderableContext(data: SearchResultContext | null | undefined): data is Context {
     return Boolean(data?.meta_info && data?.torrent_info)
   }
 
   /** 使用与选项收集相同的字段口径匹配单一维度。 */
-  function matchesFilter(key: string, data: Context) {
+  function matchesFilter(key: string, data: SearchResultContext) {
     return match(filterForm[key], getFilterValues(key, data))
   }
 
@@ -191,28 +223,24 @@ export function useTorrentFilter() {
     return filterKeys.every(key => matchesFilter(key, data))
   }
 
-  /** 无资源时清空可选项，保留用户的已选条件。 */
-  function resetOptions() {
-    for (const key of filterKeys) {
-      filterOptions[key] = []
-    }
-  }
-
   /**
    * 每个维度只收集满足其余维度条件的资源取值，自身维度不参与约束。
    * 例如选中免费后，站点选项只保留仍有免费资源的站点，促销本身仍可切换或多选。
    * 已选值始终可见、可取消，不会因其他维度收窄而静默丢失。
    */
-  function collectOptions(items: Context[]) {
+  function collectOptions(items: Context[], online: ResourceContext[]) {
+    const versions: ResourceContext[] = []
     const collected: Record<string, Set<string>> = {}
     for (const key of filterKeys) {
       collected[key] = new Set<string>()
     }
 
-    for (const data of items) {
-      if (!isRenderableContext(data)) continue
+    const candidates = online.length ? [...items, ...online] : items
+    for (const data of candidates) {
+      if (!isRenderableContext(data) && !isResourceContext(data)) continue
 
       const unmatchedKeys = filterKeys.filter(key => !matchesFilter(key, data))
+      if (!data.torrent_info && !unmatchedKeys.length) versions.push(data)
       // 两个及以上维度不满足时，无论排除哪一个维度都无法命中，不贡献任何选项
       if (unmatchedKeys.length > 1) continue
       // 全部满足时贡献到每个维度；仅一个维度不满足时只贡献到该维度（即排除自身维度）
@@ -224,7 +252,13 @@ export function useTorrentFilter() {
       }
     }
 
+    filteredResources.value = versions
     for (const key of filterKeys) {
+      // 纯种子和纯在线页隐藏单一类型，已选的类型仍可在刷新后取消。
+      if (!candidates.length || (key === 'resourceType' && collected[key].size < 2 && !filterForm[key].length)) {
+        filterOptions[key] = []
+        continue
+      }
       for (const value of filterForm[key]) {
         collected[key].add(value)
       }
@@ -243,19 +277,9 @@ export function useTorrentFilter() {
   }
 
   /** 筛选列表视图数据（不分组）；续页追加时保留已展示记录的位置。 */
-  function filterRowData(items: Context[] | undefined, append: boolean = false): Context[] {
+  function filterRowData(items: Context[] = [], append = false, online: ResourceContext[] = []): Context[] {
     const previous = filteredIndices.value
-    // 重置状态
-    filteredIndices.value = []
-
-    if (!items?.length) {
-      resetOptions()
-      totalFilteredCount.value = 0
-      return []
-    }
-
-    // 按当前筛选条件级联收集过滤选项
-    collectOptions(items)
+    collectOptions(items, online)
 
     // 筛选数据
     let filteredData: Context[] = []
@@ -270,7 +294,7 @@ export function useTorrentFilter() {
       }
     })
 
-    totalFilteredCount.value = filteredData.length
+    if (!append) initialTorrentCount.value = filteredData.length
 
     // 排序
     filteredData = sortData(filteredData)
@@ -281,19 +305,9 @@ export function useTorrentFilter() {
   }
 
   /** 筛选卡片视图数据（分组）；续页只保持展示顺序，沿用原有分组。 */
-  function filterCardData(items: Context[] | undefined, append: boolean = false): SearchTorrent[] {
+  function filterCardData(items: Context[] = [], append = false, online: ResourceContext[] = []): SearchTorrent[] {
     const previous = filteredIndices.value
-    // 重置状态
-    filteredIndices.value = []
-
-    if (!items?.length) {
-      resetOptions()
-      totalFilteredCount.value = 0
-      return []
-    }
-
-    // 按当前筛选条件级联收集过滤选项
-    collectOptions(items)
+    collectOptions(items, online)
 
     // 数据分组
     const groupMap = new Map<string, GroupedItem[]>()
@@ -320,7 +334,6 @@ export function useTorrentFilter() {
 
     // 筛选数据
     const filteredData: SearchTorrent[] = []
-    let matchCount = 0
     // 每张分组卡片保留全部匹配资源的原始索引，供后续批量处理复用。
     const groupIndicesMap = new Map<SearchTorrent, number[]>()
 
@@ -328,7 +341,6 @@ export function useTorrentFilter() {
       if (value.length > 0) {
         const matchData = value.filter(item => matchesAllFilters(item.data))
         if (matchData.length > 0) {
-          matchCount += matchData.length
           const firstItem = matchData[0]
           const firstData = cloneDeepWith(firstItem.data) as SearchTorrent
           if (matchData.length > 1) firstData.more = matchData.slice(1).map(x => x.data)
@@ -341,7 +353,7 @@ export function useTorrentFilter() {
       }
     })
 
-    totalFilteredCount.value = matchCount
+    if (!append) initialTorrentCount.value = filteredData.length
 
     // 排序数据
     const sortedData = sortCardData(filteredData)
@@ -351,6 +363,30 @@ export function useTorrentFilter() {
     filteredIndices.value = sortedData.flatMap(item => groupIndicesMap.get(item) ?? [])
 
     return sortedData
+  }
+
+  /** 默认按两类结果各自顺序交替展示，站点排序时共用来源名，缺少种子排序字段的在线结果放在末尾。 */
+  function mergeResults<T extends Context>(torrents: T[]): (T | ResourceContext)[] {
+    const online = filteredResources.value
+    if (!online.length) return torrents
+    const count = Math.min(torrents.length, initialTorrentCount.value)
+    let merged: (T | ResourceContext)[]
+    if (sortField.value === 'default') {
+      merged = []
+      for (let i = 0; i < Math.max(count, online.length); i++) {
+        if (i < count) merged.push(torrents[i])
+        if (i < online.length) merged.push(online[i])
+      }
+    } else {
+      merged = [...torrents.slice(0, count), ...online]
+      if (sortField.value === 'site') {
+        const order = sortType.value === 'asc' ? 1 : -1
+        const site = (item: SearchResultContext) =>
+          item.torrent_info ? item.torrent_info.site_name || '' : resourceSourceName(item.resource)
+        merged.sort((a, b) => site(a).localeCompare(site(b)) * order)
+      }
+    }
+    return merged.concat(torrents.slice(count))
   }
 
   /** 按当前字段和方向排列匹配后的资源。 */
@@ -452,22 +488,6 @@ export function useTorrentFilter() {
     filterForm[key] = [...filterOptions[key]]
   }
 
-  /** 给定过滤类型返回不同图标 */
-  function getFilterIcon(key: string) {
-    const icons: Record<string, string> = {
-      site: 'mdi-server-network',
-      season: 'mdi-television-classic',
-      freeState: 'mdi-gift-outline',
-      resolution: 'mdi-monitor-screenshot',
-      videoCode: 'mdi-video-vintage',
-      edition: 'mdi-quality-high',
-      releaseGroup: 'mdi-account-group-outline',
-      webSource: 'mdi-television-play',
-      subtitle: 'mdi-subtitles-outline',
-    }
-    return icons[key] || 'mdi-filter-variant'
-  }
-
   /** 处理排序图标点击 */
   const handleSortIconClick = () => {
     sortType.value = sortType.value === 'asc' ? 'desc' : 'asc'
@@ -529,6 +549,7 @@ export function useTorrentFilter() {
     sortField,
     sortType,
     filteredIndices,
+    filteredResources,
     totalFilteredCount,
     // 标题映射
     filterTitles,
@@ -539,6 +560,7 @@ export function useTorrentFilter() {
     // 筛选方法
     filterRowData,
     filterCardData,
+    mergeResults,
     // 操作方法
     removeFilter,
     clearAllFilters,

@@ -4,6 +4,11 @@ function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+/** 卡片和站点筛选共用宿主返回的来源标识，忽略插件自定义展示字段。 */
+export function resourceSourceName({ source_id }: SearchResource): string {
+  return source_id === 'youtube' ? 'YouTube' : source_id
+}
+
 /** 种子也可能携带 resource，必须先核对种子字段与内置类型。 */
 export function isResourceContext(value: unknown): value is ResourceContext {
   if (!value || typeof value !== 'object' || !('resource' in value)) return false
@@ -14,6 +19,8 @@ export function isResourceContext(value: unknown): value is ResourceContext {
     nonempty(resource.title) &&
     nonempty(resource.resource_id) &&
     nonempty(resource.source_id) &&
+    resource.source_id.length <= 128 &&
+    /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$/.test(resource.source_id) &&
     resource.source_id !== 'builtin.bt' &&
     nonempty(resource.type_id) &&
     resource.type_id !== 'bt.torrent'

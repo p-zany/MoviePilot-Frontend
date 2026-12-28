@@ -147,6 +147,15 @@ describe('TorrentItem approved regressions', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
+  it('仅在混合结果中显示种子标签，仍使用原有下载对话框', async () => {
+    const { container, rerender } = await renderItem(createContext())
+    expect(screen.queryByText('种子')).toBeNull()
+    await rerender({ showResourceType: true })
+    expect(screen.getByText('种子')).toBeVisible()
+    await fireEvent.click(getItem(container))
+    expect(mocks.openSharedDialog).toHaveBeenCalledOnce()
+  })
+
   it('does not open a blank detail page or trigger download when the URL is missing', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const context = createContext({ torrent: { page_url: undefined } })

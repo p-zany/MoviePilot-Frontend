@@ -121,6 +121,24 @@ describe('TorrentFilterBar', () => {
     })
   })
 
+  it('keeps the site picker but hides seed sorting on online-only pages', async () => {
+    const result = await renderWithProviders(TorrentFilterBar, {
+      props: {
+        ...defaultProps,
+        onlineOnly: true,
+        filterForm: { site: [] },
+        filterTitles: { site: '站点' },
+        filterOptions: { site: ['YouTube'] },
+      },
+      global: { stubs: componentStubs },
+    })
+    expect(result.container.querySelectorAll('.sort-btn')).toHaveLength(0)
+    expect(screen.getByText('YouTube')).toBeInTheDocument()
+    expect(result.container.querySelector('.filter-btn-mobile')).toHaveTextContent('站点')
+    await result.rerender({ onlineOnly: false })
+    expect(result.container.querySelectorAll('.sort-btn')).toHaveLength(2)
+  })
+
   it('offers source and subtitle filters on desktop, mobile and the combined dialog', async () => {
     const props = {
       ...defaultProps,

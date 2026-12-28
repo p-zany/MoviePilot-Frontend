@@ -1,4 +1,4 @@
-import type { Context } from '@/api/types'
+import type { Context, ResourceContext } from '@/api/types'
 import { useTorrentFilter } from '@/composables/useTorrentFilter'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -53,7 +53,109 @@ function createTorrent(overrides: TorrentOverrides = {}): Context {
   } as Context
 }
 
+function createVideo(id: string, source = 'youtube'): ResourceContext {
+  return {
+    resource: { type_id: 'demo.video', source_id: source, resource_id: id, title: '同一标题' },
+  }
+}
+
 describe('useTorrentFilter', () => {
+  it.each(['filterRowData', 'filterCardData'] as const)(
+    '%s keeps each video selectable while filtering both kinds by type, site and resolution',
+    view => {
+      const filter = useTorrentFilter()
+      const first = createTorrent({ name: '一', site: 'A' })
+      const second = createTorrent({ name: '二', site: 'B' })
+      first.resource = { ...createVideo('bt').resource, type_id: 'bt.torrent', source_id: 'builtin.bt' }
+      const videos = [createVideo('first'), createVideo('second')]
+      videos[1].resource.resolution = '1080p'
+      videos[1].meta_info = first.meta_info
+      const results = () => filter.mergeResults(filter[view]([first, second], false, videos))
+
+      expect(results()).toEqual([first, videos[0], second, videos[1]])
+      expect(filter.totalFilteredCount.value).toBe(4)
+      expect(filter.getFilteredIndices()).toEqual([0, 1])
+      expect(filter.filterOptions.resourceType).toEqual(['resource.online.torrent', 'resource.online.title'])
+      expect(filter.filterOptions.site).toEqual(['A', 'B', 'YouTube'])
+
+      filter.filterForm.resourceType = ['resource.online.title']
+      const saved = filter.getFilterState()
+      expect(results()).toEqual(videos)
+      expect(filter.filterOptions.site).toEqual(['YouTube'])
+      expect(filter.filterOptions.freeState).toEqual([])
+      expect(filter.filterOptions.edition).toEqual([])
+      expect(filter.totalFilteredCount.value).toBe(2)
+      expect(filter.getFilteredIndices()).toEqual([])
+      filter.filterForm.resolution = ['1080p']
+      expect(results()).toEqual([videos[1]])
+
+      filter.selectAll('resourceType')
+      expect(results()).toEqual([first, videos[1], second])
+      filter.filterForm.site = ['B', 'YouTube']
+      expect(results()).toEqual([second, videos[1]])
+      expect(filter.getFilteredIndices()).toEqual([1])
+      filter.filterForm.freeState = ['FREE']
+      expect(results()).toEqual([second])
+
+      filter.clearAllFilters()
+      filter.filterForm.resourceType = ['resource.online.torrent']
+      expect(results()).toEqual([first, second])
+      filter.setFilterState(saved)
+      expect(results()).toEqual(videos)
+      expect(filter[view]([first])).toEqual([])
+      expect(filter.filterOptions.resourceType).toContain('resource.online.title')
+      filter.clearFilter('resourceType')
+      expect(filter[view]([first])).toEqual([first])
+      expect(filter.filterOptions.resourceType).toEqual([])
+      expect(filter.filteredResources.value).toEqual([])
+    },
+  )
+
+  it('filters online-only results by site, appends pages after visible groups and keeps PT-only indices', () => {
+    const filter = useTorrentFilter()
+    const videos = [createVideo('first'), createVideo('first', 'other')]
+    const first = createTorrent()
+    const same = createTorrent({ site: 'other' })
+    const more = createTorrent({ name: 'another title' })
+    filter.filterForm.site = ['other']
+    expect(filter.mergeResults(filter.filterCardData([], false, videos))).toEqual([videos[1]])
+    expect(filter.filterOptions.site).toEqual(['YouTube', 'other'])
+    expect(filter.filterOptions.resourceType).toEqual([])
+    expect(filter.getFilteredIndices()).toEqual([])
+
+    filter.clearAllFilters()
+    const group = { ...first, more: [same] }
+    expect(filter.mergeResults(filter.filterCardData([first, same], false, videos))).toEqual([group, ...videos])
+    expect(filter.mergeResults(filter.filterCardData([first, same, more], true, videos))).toEqual([
+      group,
+      ...videos,
+      more,
+    ])
+    expect(filter.totalFilteredCount.value).toBe(5)
+    expect(filter.getFilteredIndices()).toEqual([0, 1, 2])
+    expect(filter.mergeResults(filter.filterCardData([]))).toEqual([])
+    expect(filter.totalFilteredCount.value).toBe(0)
+  })
+
+  it('uses source names for site order and places videos without seed metadata after sorted torrents', () => {
+    const filter = useTorrentFilter()
+    const first = createTorrent({ site: 'A', size: 1 })
+    const last = createTorrent({ site: 'Z', size: 2 })
+    const video = createVideo('first')
+    const results = () => filter.mergeResults(filter.filterRowData([last, first], false, [video]))
+
+    filter.sortField.value = 'site'
+    filter.sortType.value = 'asc'
+    expect(results()).toEqual([first, video, last])
+    expect(filter.getFilteredIndices()).toEqual([1, 0])
+    filter.sortType.value = 'desc'
+    expect(results()).toEqual([last, video, first])
+    filter.sortField.value = 'size'
+    expect(results()).toEqual([last, first, video])
+    filter.sortType.value = 'asc'
+    expect(results()).toEqual([first, last, video])
+  })
+
   it('collects source and subtitle options from the same fields shown on resource cards', () => {
     const filter = useTorrentFilter()
     const torrents = [

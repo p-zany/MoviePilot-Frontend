@@ -2283,12 +2283,13 @@ export default {
   },
   resource: {
     online: {
-      title: 'Online videos',
+      type: 'Resource type',
+      torrent: 'Torrent',
+      title: 'Online',
       verified: 'Verified channel',
       version: 'Version {id}',
-      download: 'Download STRM',
+      download: 'Add to library',
       confirm: 'Add to library',
-      hint: 'MoviePilot will create a STRM file for this version and add it to your movie library.',
       unavailable: 'Library import unavailable for this source',
       adminOnly: 'Only administrators can add videos',
       pending: 'Adding to library',

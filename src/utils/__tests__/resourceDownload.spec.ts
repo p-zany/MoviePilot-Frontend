@@ -3,6 +3,7 @@ import {
   isResourceContext,
   resourceDownloadSelection,
   resourceDuration,
+  resourceSourceName,
   resourceVersionKey,
 } from '@/utils/resourceDownload'
 import { describe, expect, it } from 'vitest'
@@ -29,6 +30,12 @@ const candidate: ResourceContext = {
 }
 
 describe('扩展资源身份和操作', () => {
+  it('使用注册来源显示品牌或来源标识，忽略扩展属性中的同名字段', () => {
+    const resource = { ...candidate.resource, attributes: { source_id: 'untrusted' } }
+    expect(resourceSourceName({ ...resource, source_id: 'youtube' })).toBe('YouTube')
+    expect(resourceSourceName(resource)).toBe('example')
+  })
+
   it('只分流无种子信息的有效扩展资源，内置 BT 资源仍按种子处理', () => {
     expect(isResourceContext(candidate)).toBe(true)
     expect(isResourceContext({ resource: candidate.resource })).toBe(true)
@@ -39,6 +46,7 @@ describe('扩展资源身份和操作', () => {
       { ...identity, title: ' ' },
       { ...candidate.resource, type_id: 'bt.torrent' },
       { ...candidate.resource, source_id: 'builtin.bt' },
+      { ...candidate.resource, source_id: 'https://example.invalid/video' },
       { ...candidate.resource, resource_id: 123 },
     ]) {
       expect(isResourceContext({ resource })).toBe(false)

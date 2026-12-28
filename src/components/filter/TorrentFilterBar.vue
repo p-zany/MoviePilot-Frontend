@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { useI18n } from 'vue-i18n'
+import { getFilterIcon } from '@/composables/useTorrentFilter'
 import { useEventListener } from '@vueuse/core'
 import { openSharedDialog } from '@/composables/useSharedDialog'
 import { useNativePageHeader } from '@/native/page'
@@ -18,6 +19,8 @@ const props = defineProps<{
   filterForm: Record<string, string[]>
   // 筛选选项
   filterOptions: Record<string, string[]>
+  // 仅在线时没有种子的做种数、体积等排序条件。
+  onlineOnly?: boolean
   // 排序字段
   sortField: string
   // 排序方向
@@ -50,6 +53,11 @@ const currentFilterTitle = computed(() => props.filterTitles[currentFilter.value
 let allFilterDialogController: ReturnType<typeof openSharedDialog> | null = null
 let filterDialogController: ReturnType<typeof openSharedDialog> | null = null
 
+// 移动端还有一个固定的综合筛选按钮，四项时用一行或两行等分。
+const mobileButtonCount = computed(
+  () => Object.keys(props.filterTitles).filter(key => props.filterOptions[key].length).length + 1,
+)
+
 // 计算已选择的过滤条件数量
 const getFilterCount = computed(() => {
   let count = 0
@@ -69,22 +77,6 @@ const getSelectedFilters = computed(() => {
   }
   return filters
 })
-
-/** 给定过滤类型返回原筛选图标。 */
-function getFilterIcon(key: string) {
-  const icons: Record<string, string> = {
-    site: 'mdi-server-network',
-    season: 'mdi-television-classic',
-    freeState: 'mdi-gift-outline',
-    resolution: 'mdi-monitor-screenshot',
-    videoCode: 'mdi-video-vintage',
-    edition: 'mdi-quality-high',
-    releaseGroup: 'mdi-account-group-outline',
-    webSource: 'mdi-television-play',
-    subtitle: 'mdi-subtitles-outline',
-  }
-  return icons[key] || 'mdi-filter-variant'
-}
 
 /** 生成全部筛选共享弹窗的最新参数。 */
 function getAllFiltersDialogProps() {
@@ -311,30 +303,33 @@ const sortIcons: Record<string, string> = {
 
 // 排序属于当前页的系统下拉菜单，原筛选表单仍由 HTML 弹窗处理。
 useNativePageHeader({
-  actions: computed(() => [
-    {
-      title: t('file.sort'),
-      icon: 'mdi-sort-variant',
-      menuItems: [
-        ...(['asc', 'desc'] as const).map(order => ({
-          id: `order-${order}`,
-          title: t(order === 'asc' ? 'common.ascending' : 'common.descending'),
-          icon: order === 'asc' ? 'mdi-sort-ascending' : 'mdi-sort-descending',
-          group: 'direction',
-          selected: props.sortType === order,
-          action: () => emit('update:sortType', order),
-        })),
-        ...Object.entries(props.sortTitles).map(([key, title]) => ({
-          id: `field-${key}`,
-          title,
-          icon: sortIcons[key] || 'mdi-sort-variant',
-          group: 'field',
-          selected: props.sortField === key,
-          action: () => emit('update:sortField', key),
-        })),
-      ],
-    },
-  ]),
+  actions: computed(() => {
+    if (props.onlineOnly) return []
+    return [
+      {
+        title: t('file.sort'),
+        icon: 'mdi-sort-variant',
+        menuItems: [
+          ...(['asc', 'desc'] as const).map(order => ({
+            id: `order-${order}`,
+            title: t(order === 'asc' ? 'common.ascending' : 'common.descending'),
+            icon: order === 'asc' ? 'mdi-sort-ascending' : 'mdi-sort-descending',
+            group: 'direction',
+            selected: props.sortType === order,
+            action: () => emit('update:sortType', order),
+          })),
+          ...Object.entries(props.sortTitles).map(([key, title]) => ({
+            id: `field-${key}`,
+            title,
+            icon: sortIcons[key] || 'mdi-sort-variant',
+            group: 'field',
+            selected: props.sortField === key,
+            action: () => emit('update:sortField', key),
+          })),
+        ],
+      },
+    ]
+  }),
 })
 </script>
 
@@ -355,7 +350,14 @@ useNativePageHeader({
             {{ totalFilteredCount }} {{ t('torrent.resources') }}
           </VChip>
 
-          <VBtn variant="text" size="small" class="sort-btn" :color="undefined" data-native-page-actions>
+          <VBtn
+            v-if="!onlineOnly"
+            variant="text"
+            size="small"
+            class="sort-btn"
+            :color="undefined"
+            data-native-page-actions
+          >
             <template #prepend>
               <VIcon :icon="sortType === 'asc' ? 'mdi-sort-ascending' : 'mdi-sort-descending'" class="me-1" />
             </template>
@@ -408,7 +410,7 @@ useNativePageHeader({
             </VMenu>
           </VBtn>
 
-          <div class="filter-divider" data-native-page-actions></div>
+          <div v-if="!onlineOnly" class="filter-divider" data-native-page-actions></div>
         </div>
 
         <!-- 滚动区域：筛选条件 -->
@@ -546,6 +548,7 @@ useNativePageHeader({
           <VBtn
             variant="text"
             size="small"
+            v-if="!onlineOnly"
             class="sort-btn mobile-sort-btn"
             :color="undefined"
             data-native-page-actions
@@ -604,7 +607,7 @@ useNativePageHeader({
         </div>
 
         <!-- 筛选图标按钮区域 -->
-        <div class="filter-buttons-grid w-100 mt-2">
+        <div class="filter-buttons-grid w-100 mt-2" :class="{ 'filter-buttons-grid--four': mobileButtonCount === 4 }">
           <VBtn
             v-for="(title, key) in filterTitles"
             v-show="filterOptions[key].length > 0"
@@ -622,10 +625,9 @@ useNativePageHeader({
               v-if="filterForm[key].length > 0"
               :content="filterForm[key].length"
               color="primary"
-              location="top end"
-              offset-x="-10"
-              offset-y="-10"
-            ></VBadge>
+              class="filter-count"
+              inline
+            />
           </VBtn>
 
           <!-- 全部筛选按钮 -->
@@ -634,14 +636,7 @@ useNativePageHeader({
             <span class="filter-label">
               {{ t('torrent.allFilters') }}
             </span>
-            <VBadge
-              v-if="getFilterCount > 0"
-              :content="getFilterCount"
-              color="primary"
-              location="top end"
-              offset-x="-10"
-              offset-y="-10"
-            ></VBadge>
+            <VBadge v-if="getFilterCount > 0" :content="getFilterCount" color="primary" class="filter-count" inline />
           </VBtn>
         </div>
       </div>
@@ -778,7 +773,24 @@ useNativePageHeader({
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.filter-buttons-grid--four {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (width >= 23rem) {
+  .filter-buttons-grid--four {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.filter-btn-mobile .filter-count {
+  position: absolute;
+  inset-block-start: 0.125rem;
+  inset-inline-end: 0;
+}
+
 .filter-btn-mobile {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -23,6 +23,8 @@ const AddDownloadDialog = defineAsyncComponent(() => import('../dialog/AddDownlo
 const props = defineProps({
   torrent: Object as PropType<Context>,
   targetMusicType: String,
+  // 只在混合搜索结果中区分种子与在线资源。
+  showResourceType: Boolean,
 })
 const display = useDisplay()
 const isDesktopLayout = computed(() => display.mdAndUp.value)
@@ -165,6 +167,9 @@ watch(
       <VListItemTitle class="whitespace-normal">
         <div class="d-flex flex-row flex-wrap align-center mb-2">
           <span class="text-h6 font-weight-semibold me-2 torrent-heading">{{ getTorrentTitle(props.torrent) }}</span>
+          <VChip v-if="showResourceType" size="x-small" variant="tonal" class="rounded-sm me-2">
+            {{ $t('resource.online.torrent') }}
+          </VChip>
           <MusicMatchBadge :context="props.torrent" />
           <VChip
             v-if="meta?.season_episode"

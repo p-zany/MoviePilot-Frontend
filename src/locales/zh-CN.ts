@@ -2234,12 +2234,13 @@ export default {
   },
   resource: {
     online: {
-      title: '在线视频',
+      type: '资源类型',
+      torrent: '种子',
+      title: '在线',
       verified: '已认证频道',
       version: '版本 {id}',
-      download: '下载 STRM',
+      download: '入库',
       confirm: '确认入库',
-      hint: 'MoviePilot 将为此版本生成 STRM 文件并整理到电影库。',
       unavailable: '此来源暂不支持入库',
       adminOnly: '仅管理员可入库',
       pending: '正在入库',

@@ -2234,12 +2234,13 @@ export default {
   },
   resource: {
     online: {
-      title: '線上影片',
+      type: '資源類型',
+      torrent: '種子',
+      title: '線上',
       verified: '已驗證頻道',
       version: '版本 {id}',
-      download: '下載 STRM',
+      download: '入庫',
       confirm: '確認入庫',
-      hint: 'MoviePilot 將為此版本產生 STRM 檔案並整理到電影庫。',
       unavailable: '此來源暫不支援入庫',
       adminOnly: '僅管理員可入庫',
       pending: '正在入庫',

@@ -27,6 +27,8 @@ const props = defineProps({
   width: String,
   height: String,
   targetMusicType: String,
+  // 只在混合搜索结果中区分种子与在线资源。
+  showResourceType: Boolean,
 })
 const globalSettingsStore = useGlobalSettingsStore()
 
@@ -167,6 +169,9 @@ watch(
           <span class="text-h6 font-weight-semibold me-2 torrent-heading">
             {{ getTorrentTitle(props.torrent) }}
           </span>
+          <VChip v-if="showResourceType" size="x-small" variant="tonal" class="rounded-sm me-2">
+            {{ $t('resource.online.torrent') }}
+          </VChip>
           <MusicMatchBadge :context="props.torrent" />
           <VChip
             v-if="meta?.season_episode"

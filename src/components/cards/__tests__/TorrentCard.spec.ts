@@ -136,6 +136,15 @@ describe('TorrentCard approved regressions', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
+  it('仅在混合结果中显示种子标签，仍使用原有下载对话框', async () => {
+    const { container, rerender } = await renderCard(createContext())
+    expect(screen.queryByText('种子')).toBeNull()
+    await rerender({ showResourceType: true })
+    expect(screen.getByText('种子')).toBeVisible()
+    await fireEvent.click(getCard(container))
+    expect(mocks.openSharedDialog).toHaveBeenCalledOnce()
+  })
+
   it('omits a missing season and episode from the download title', async () => {
     const context = createContext({ meta: { season_episode: undefined } })
     const { container } = await renderCard(context)

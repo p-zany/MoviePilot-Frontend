@@ -220,7 +220,7 @@ const ProgressiveCardGridStub = defineComponent({
     items: { type: Array, required: true },
   },
   template: `
-    <div>
+    <div data-testid="result-grid">
       <template v-for="(item, index) in items" :key="index">
         <slot :item="item" :index="index" />
       </template>
@@ -231,18 +231,24 @@ const ProgressiveCardGridStub = defineComponent({
 const TorrentFilterBarStub = defineComponent({
   props: {
     filterForm: { type: Object, required: true },
+    filterOptions: { type: Object, required: true },
+    onlineOnly: Boolean,
     sortField: { type: String, required: true },
     totalFilteredCount: Number,
   },
-  emits: ['update:filterForm', 'update:sortField'],
+  emits: ['update:filterForm', 'update:sortField', 'clearAllFilters'],
   template: `
     <section
       data-testid="torrent-filter-bar"
       :data-sites="filterForm.site.join(',')"
+      :data-online-only="onlineOnly"
       :data-sort-field="sortField"
       :data-count="totalFilteredCount"
     >
       <button type="button" @click="$emit('update:filterForm', 'site', ['Site A'])">筛选 Site A</button>
+      <button v-for="option in filterOptions.resourceType" :key="option" type="button"
+        @click="$emit('update:filterForm', 'resourceType', [option])">筛选{{ option }}</button>
+      <button type="button" @click="$emit('clearAllFilters')">重置条件</button>
       <button type="button" @click="$emit('update:sortField', 'size')">按体积排序</button>
     </section>
   `,
@@ -281,6 +287,11 @@ const pageStubs = {
   SubtitleCard: SubtitleCardStub,
   SubtitleItem: SubtitleItemStub,
   Teleport: true,
+  // 页面只验证跨视图的入库回执，真实弹窗由组件与浏览器用例覆盖。
+  VDialog: defineComponent({
+    props: { modelValue: Boolean },
+    template: '<div v-if="modelValue" role="dialog"><slot /></div>',
+  }),
   TorrentCard: TorrentCardStub,
   TorrentFilterBar: TorrentFilterBarStub,
   TorrentItem: TorrentItemStub,
@@ -602,18 +613,19 @@ describe('resource page search flow', () => {
     mocks.apiPost.mockResolvedValue({ success: true, data: { status: 'disabled' } })
   })
 
-  it('restores separate versions without a torrent panel, empty state or AI request', async () => {
+  it('restores online-only results in the main grid with a single count and no AI request', async () => {
     mocks.apiGet.mockResolvedValueOnce({
       success: true,
       data: { params: movieRoute.query, results: [video('Mbj0ZTqVgOg'), video('NrMINC5xjMs')] },
     })
     await renderResource({ path: '/resource' }, true)
-    const versions = await screen.findByRole('region', { name: '在线视频' })
-    const rows = within(versions).getAllByRole('article')
+    const grid = await screen.findByTestId('result-grid')
+    const rows = within(grid).getAllByRole('article')
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent('Mbj0ZTqVgOg')
     expect(rows[1]).toHaveTextContent('NrMINC5xjMs')
-    expect(screen.queryByTestId('torrent-filter-bar')).not.toBeInTheDocument()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-online-only', 'true')
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
     expect(screen.queryByTestId('resource-empty-state')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /智能推荐/ })).not.toBeInTheDocument()
     expect(mocks.apiPost).not.toHaveBeenCalled()
@@ -631,40 +643,79 @@ describe('resource page search flow', () => {
     const batch = { replace_batch: true, batch_count: 2, total_items: 3 }
     source.message({ ...batch, type: 'replace', batch_index: 0, items: [first] })
     await nextTick()
-    expect(screen.queryByRole('region', { name: '在线视频' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mbj0ZTqVgOg/)).not.toBeInTheDocument()
     source.message({ ...batch, type: 'append', batch_index: 1, items: [createTorrent(), video('NrMINC5xjMs')] })
-    const buttons = await screen.findAllByRole('button', { name: '下载 STRM' })
+    const grid = await screen.findByTestId('result-grid')
+    const buttons = within(grid).getAllByRole('button', { name: '入库' })
     expect(buttons).toHaveLength(2)
     expect(buttons[1]).toBeDisabled()
     expect(screen.queryByText(/preview/)).not.toBeInTheDocument()
     source.message({ type: 'done' })
     source.fail()
     await waitFor(() => expect(buttons[1]).toBeEnabled())
-    expect(screen.getAllByTestId('torrent-card')).toHaveLength(1)
-    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
+    expect(within(grid).getAllByTestId('torrent-card')).toHaveLength(1)
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
   })
 
-  it('keeps the first-page versions across PT filtering, view changes and manual paging', async () => {
-    mocks.appMode = true
-    await renderResource(movieRoute)
-    const pt = createTorrent({ site: 'Site B', title: '站点乙' })
+  it.each(['card', 'row'])('mixes both resource types and filters them in one %s grid', async view => {
+    localStorage.setItem('MPTorrentsViewType', view)
+    mocks.apiPost.mockResolvedValue({ success: true, data: { status: 'idle' } })
+    await renderResource(movieRoute, true)
+    const pt = createTorrent({ title: '种子甲' })
     pt.resource = { source_id: 'builtin.bt', type_id: 'bt.torrent', resource_id: '1', title: 'BT' }
-    finishPage(await latestEventSource(), [pt, video('NrMINC5xjMs')])
-    const version = await screen.findByText(/NrMINC5xjMs/)
-    expect(screen.getByTestId('torrent-card')).toHaveTextContent('站点乙')
+    finishStream(await latestEventSource(), [pt, createTorrent({ name: '乙', title: '种子乙' }), video('NrMINC5xjMs')])
+    const grid = within(await screen.findByTestId('result-grid'))
+    const rows = grid.getAllByRole('article')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent('种子甲')
+    expect(rows[1]).toHaveTextContent('NrMINC5xjMs')
+    expect(rows[2]).toHaveTextContent('种子乙')
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
+    expect(await screen.findByRole('button', { name: /智能推荐/ })).toBeInTheDocument()
+
+    await fireEvent.click(screen.getByRole('button', { name: '筛选在线' }))
+    expect(grid.getAllByRole('article')).toHaveLength(1)
+    expect(grid.getByText(/NrMINC5xjMs/)).toBeVisible()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-online-only', 'true')
+    expect(screen.queryByRole('button', { name: /智能推荐/ })).not.toBeInTheDocument()
+    expect(mocks.apiPost.mock.calls.every(([, body]) => body.check_only)).toBe(true)
+
+    await fireEvent.click(screen.getByRole('button', { name: '筛选种子' }))
+    expect(grid.getAllByTestId(view === 'card' ? 'torrent-card' : 'torrent-row')).toHaveLength(2)
+    expect(grid.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-online-only', 'false')
+    expect(screen.getByRole('button', { name: /智能推荐/ })).toBeInTheDocument()
+  })
+
+  it('keeps the online receipt across view changes, an empty filter and manual paging', async () => {
+    mocks.appMode = true
+    mocks.apiPost.mockResolvedValue({ success: true, data: { download_id: 'resource:' + 'a'.repeat(64) } })
+    await renderResource(movieRoute, false, true)
+    finishPage(await latestEventSource(), [createTorrent({ site: 'Site B', title: '站点乙' }), video('NrMINC5xjMs')])
+    const button = await screen.findByRole('button', { name: '入库' })
+    await waitFor(() => expect(button).toBeEnabled())
+    await fireEvent.click(button)
+    await fireEvent.click(await screen.findByRole('button', { name: '确认入库' }))
+    expect(await screen.findByText('已入库')).toBeVisible()
     mocks.dynamicButtonOptions.onClick()
     expect(await screen.findByTestId('torrent-row')).toHaveTextContent('站点乙')
+    expect(screen.getByText('已入库')).toBeVisible()
     await fireEvent.click(screen.getByRole('button', { name: '筛选 Site A' }))
-    expect(screen.queryByTestId('torrent-row')).not.toBeInTheDocument()
-    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '0')
-    expect(screen.queryByTestId('resource-empty-state')).not.toBeInTheDocument()
-    expect(version).toBeVisible()
+    expect(screen.queryByTestId('result-grid')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '清除筛选' })).toBeVisible()
     await fireEvent.click(screen.getAllByRole('button', { name: '继续加载' })[0])
     finishPage(await latestEventSource(2), [createTorrent({ title: '续页' }), video('unexpected')], 1, false)
     expect(await screen.findByText('续页')).toBeInTheDocument()
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
+    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: '重置条件' }))
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
     expect(screen.queryByText(/unexpected/)).not.toBeInTheDocument()
-    expect(version).toBeVisible()
+    expect(screen.getByText(/NrMINC5xjMs/)).toBeVisible()
+    expect(screen.getByText('已入库')).toBeVisible()
+    expect(mocks.apiPost).toHaveBeenCalledOnce()
   })
 
   it('removes stale versions on an empty silent refresh after an HTTP fallback', async () => {
@@ -2134,12 +2185,13 @@ describe('resource page search flow', () => {
       expect(initialRequest?.[1]).toEqual({ filtered_indices: [0, 1] })
     })
     await waitFor(() => expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-sites', ''))
-    expect(screen.getByText(/NrMINC5xjMs/)).not.toBeVisible()
+    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
     expect(screen.getByTestId('torrent-card')).toHaveTextContent('同组一')
 
     await fireEvent.click(screen.getAllByRole('button', { name: /智能推荐/ })[0])
-    expect(screen.getByText(/NrMINC5xjMs/)).toBeVisible()
-
     await waitFor(() => expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-sites', 'Site A'))
+    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: '重置条件' }))
+    expect(screen.getByText(/NrMINC5xjMs/)).toBeVisible()
   })
 })

@@ -1,4 +1,5 @@
 import type { ResourceContext } from '@/api/types'
+import OnlineResourceCard from '@/components/cards/OnlineResourceCard.vue'
 import ResourceResults from '@/components/cards/ResourceResults.vue'
 import { useUserStore } from '@/stores'
 import { fireEvent, screen, waitFor, within } from '@testing-library/vue'
@@ -8,6 +9,7 @@ import { server } from '@tests/support/msw/server'
 import { renderWithProviders } from '@tests/support/render'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
+import { defineComponent, type PropType } from 'vue'
 
 const endpoint = 'http://localhost/api/v1/download/resource'
 const delivered = { download_id: 'resource:' + 'a'.repeat(64), requires_confirmation: false }
@@ -33,8 +35,26 @@ function version(id: string, downloadable = true): ResourceContext {
 
 const items = [version('Mbj0ZTqVgOg'), version('NrMINC5xjMs')]
 
+// 筛选和虚拟窗口只改变子卡片的挂载，交互仍属于完整搜索批次。
+const MixedResults = defineComponent({
+  components: { ResourceResults, OnlineResourceCard },
+  props: {
+    items: { type: Array as PropType<ResourceContext[]>, required: true },
+    busy: Boolean,
+    viewType: String,
+    hidden: Boolean,
+  },
+  template: `
+    <ResourceResults :items="items" :busy="busy">
+      <div v-if="!hidden" :key="viewType">
+        <OnlineResourceCard v-for="item in items" :key="item.resource.resource_id" :item="item" :view-type="viewType" />
+      </div>
+    </ResourceResults>
+  `,
+})
+
 async function renderResults(superUser = true) {
-  return renderWithProviders(ResourceResults, {
+  return renderWithProviders(MixedResults, {
     props: { items, busy: false, viewType: 'card' },
     initialState: { user: { userID: 810, superUser }, auth: { token: 'test-session' } },
   })
@@ -42,7 +62,7 @@ async function renderResults(superUser = true) {
 
 async function choose(index = 1) {
   const article = screen.getAllByRole('article')[index]
-  await fireEvent.click(within(article).getByRole('button', { name: /下载 STRM|重试/ }))
+  await fireEvent.click(within(article).getByRole('button', { name: /^(入库|重试)$/ }))
   return within(await screen.findByRole('dialog'))
 }
 
@@ -64,14 +84,14 @@ describe('在线视频版本选择', () => {
     const articles = screen.getAllByRole('article')
     expect(articles).toHaveLength(2)
     const second = within(articles[1])
-    for (const text of ['YouTube', 'Mosfilm', '1:46:07', '镜子 (1975)', '版本 NrMINC5xjMs']) {
+    for (const text of ['在线', 'YouTube', 'Mosfilm', '1:46:07', '镜子 (1975)', '版本 NrMINC5xjMs']) {
       expect(second.getByText(text)).toBeVisible()
     }
     expect(second.getByTitle('已认证频道')).toBeInTheDocument()
     const dialog = await choose()
     expect(dialog.getByText('版本 NrMINC5xjMs')).toBeVisible()
     expect(dialog.getByText(/TMDb 1396/)).toBeVisible()
-    expect(dialog.queryByText(/下载器/)).not.toBeInTheDocument()
+    expect(dialog.queryByText(/下载器|STRM|MoviePilot/)).not.toBeInTheDocument()
     await fireEvent.click(dialog.getByRole('button', { name: '取消' }))
     expect(submitted).not.toHaveBeenCalled()
     await confirm()
@@ -84,23 +104,25 @@ describe('在线视频版本选择', () => {
       media_type: '电影',
       media_id: '1396',
     })
-    await rerender({ items: [...items].reverse(), viewType: 'row' })
+    await rerender({ hidden: true })
+    expect(screen.queryByRole('article')).toBeNull()
+    await rerender({ hidden: false, items: [...items].reverse(), viewType: 'row' })
     const [selected, other] = screen.getAllByRole('article')
     expect(within(selected).getByText('已入库')).toBeVisible()
-    expect(within(other).getByRole('button', { name: /下载 STRM/ })).toBeEnabled()
+    expect(within(other).getByRole('button', { name: '入库' })).toBeEnabled()
   })
 
   it('普通用户和未配置来源都不能提交，搜索进行中和账号变更会关闭确认', async () => {
     const { rerender } = await renderResults(false)
     expect(screen.getAllByText('仅管理员可入库')).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: /下载 STRM/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '入库' })).toBeNull()
     useUserStore().superUser = true
     await rerender({ items: [version('Mbj0ZTqVgOg', false), items[1]] })
     expect(screen.getByText('此来源暂不支持入库')).toBeVisible()
     await choose()
     await rerender({ busy: true })
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
-    expect(screen.getByRole('button', { name: /下载 STRM/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '入库' })).toBeDisabled()
     await rerender({ busy: false })
     await choose()
     useUserStore().userID = 811
@@ -123,7 +145,7 @@ describe('在线视频版本选择', () => {
     const { rerender } = await renderResults()
     await confirm()
     await waitFor(() => expect(submitted).toHaveBeenCalledOnce())
-    const buttons = screen.getAllByRole('button', { name: /下载 STRM/ })
+    const buttons = screen.getAllByRole('button', { name: '入库' })
     expect(buttons[0]).toBeDisabled()
     await fireEvent.click(buttons[0])
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
@@ -132,7 +154,30 @@ describe('在线视频版本选择', () => {
     resume()
     await flushPromises()
     expect(screen.queryByText('已入库')).toBeNull()
-    expect(screen.getAllByRole('button', { name: /下载 STRM/ })[1]).toBeEnabled()
+    expect(screen.getAllByRole('button', { name: '入库' })[1]).toBeEnabled()
+  })
+
+  it('筛选隐藏卡片期间收到回执，恢复可见后仍显示正确版本且不会重复提交', async () => {
+    let resume!: () => void
+    const pause = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    server.use(
+      http.post(endpoint, async () => {
+        await pause
+        return apiJson(delivered)
+      }),
+    )
+    const { rerender } = await renderResults()
+    await confirm()
+    await rerender({ hidden: true })
+    resume()
+    await flushPromises()
+    await rerender({ hidden: false })
+    const second = within(screen.getAllByRole('article')[1])
+    expect(await second.findByText('已入库')).toBeVisible()
+    expect(second.queryByRole('button')).toBeNull()
+    expect(screen.getByRole('button', { name: '入库' })).toBeEnabled()
   })
 
   it('失败、缺少回执和权限拒绝均不能报告成功，也不透传错误内容；允许明确重试', async () => {
