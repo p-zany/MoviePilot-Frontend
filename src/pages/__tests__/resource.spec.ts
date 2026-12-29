@@ -7,7 +7,6 @@ import type {
   SubtitleInfo,
 } from '@/api/types'
 import ResourcePage from '@/pages/resource.vue'
-import userEvent from '@testing-library/user-event'
 import { useUserStore } from '@/stores'
 import { DEFAULT_PERMISSIONS } from '@/utils/permission'
 import { createSearchDiagnostics } from '@tests/support/fixtures/searchDiagnostics'
@@ -187,6 +186,8 @@ function video(id: string, title = '镜子修复版'): ResourceContext {
 
 const tvRoute = { path: '/resource', query: { ...episodeQuery, episode: '' } }
 const playlist = { id: 'A', title: '合集甲', page_url: 'https://cinema.example/playlist?list=A' }
+const otherList = { id: 'B', title: '合集乙', page_url: 'https://cinema.example/playlist?list=B' }
+const unreadList = { ...playlist, can_expand: true }
 function episodeVideo(id: string, number: number, patch: Partial<ResourceContext['resource']> = {}): ResourceContext {
   return {
     resource: {
@@ -703,7 +704,7 @@ describe('resource page search flow', () => {
     expect(mocks.apiPost).not.toHaveBeenCalled()
   })
 
-  it('keeps a single visible video grouped, shows distinct episode coverage and permits a full channel query', async () => {
+  it('keeps a single visible video grouped, shows distinct episode coverage and hides a full channel query', async () => {
     await renderResource(tvRoute)
     const episode = episodeVideo('head', 1, { season_episode_count: 1 })
     const weak = episodeVideo('low', 1, { match_level: 'low', season_episode_count: 1 })
@@ -712,24 +713,29 @@ describe('resource page search flow', () => {
     expect(screen.getByText('已识别 1/1 集')).toBeVisible()
     expect(screen.queryByText('剧集视频 head')).toBeNull()
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
-    await waitFor(() => expect(screen.getByRole('button', { name: '在频道内搜索本剧' })).toBeEnabled())
+    expect(screen.queryByRole('button', { name: '在频道内搜索更多' })).toBeNull()
     await fireEvent.click(screen.getByRole('button', { name: '显示低匹配 (1)' }))
     expect(screen.getByText('2 个相关视频')).toBeVisible()
     expect(screen.getByText('已识别 1/1 集')).toBeVisible()
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
-    await fireEvent.click(screen.getByRole('button', { name: '全部视频' }))
-    expect(screen.queryByRole('link', { name: '发布频道' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在频道内搜索更多' })).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: '展开视频' }))
+    expect(screen.getByRole('link', { name: '发布频道' })).toBeVisible()
     expect(screen.getAllByRole('link', { name: '查看原视频' })).toHaveLength(2)
     expect(screen.getByTestId('torrent-card')).toBeVisible()
   })
 
-  it('shows the best version directly for one episode and preserves it when alternatives are opened', async () => {
+  it.each([
+    { playlists: undefined, name: '发布频道' },
+    { playlists: [playlist], name: '查看播放列表' },
+  ])('shows the best version directly in a single episode group ($name)', async ({ playlists, name }) => {
     await renderResource({ path: '/resource', query: episodeQuery }, false, true)
     finishStream(await latestEventSource(), [
-      episodeVideo('other', 2, { match_level: 'possible', source_order: 1 }),
-      episodeVideo('best', 2, { source_order: 5 }),
+      episodeVideo('other', 2, { playlists, match_level: 'possible', source_order: 1 }),
+      episodeVideo('best', 2, { playlists, source_order: 5 }),
     ])
     const primary = await screen.findByRole('article')
+    expect(screen.getByRole('link', { name })).toBeVisible()
     expect(primary).toHaveTextContent('剧集视频 best')
     await fireEvent.click(screen.getByRole('button', { name: '来源顺序' }))
     expect(screen.getByRole('article')).toHaveTextContent('剧集视频 best')
@@ -743,11 +749,11 @@ describe('resource page search flow', () => {
   })
 
   it('opens a channel locally before requesting more videos and merges only in-scope results once', async () => {
-    const anchor = episodeVideo('first', 3, { playlists: [playlist], source_order: 0 })
+    const anchor = episodeVideo('first', 3, { source_order: 0 })
     const next = episodeVideo('second', 1, { source_order: 1 })
-    const update = episodeVideo('first', 8, {
+    const update = episodeVideo('last', 8, {
       title: '错误修改',
-      playlists: [playlist, { ...playlist, id: 'B', title: '合集乙' }],
+      playlists: [playlist, otherList],
     })
     mocks.apiPost.mockResolvedValueOnce({
       success: true,
@@ -764,9 +770,8 @@ describe('resource page search flow', () => {
     await fireEvent.click(await screen.findByRole('button', { name: '展开视频' }))
     expect(mocks.apiPost).not.toHaveBeenCalled()
     expect(screen.getByRole('link', { name: '发布频道' })).toHaveAttribute('target', '_blank')
-    expect(screen.getByRole('link', { name: '合集甲' })).toHaveAttribute('href', playlist.page_url)
-    await waitFor(() => expect(screen.getByRole('button', { name: '在频道内搜索本剧' })).toBeEnabled())
-    await fireEvent.click(screen.getByRole('button', { name: '在频道内搜索本剧' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '在频道内搜索更多' })).toBeEnabled())
+    await fireEvent.click(screen.getByRole('button', { name: '在频道内搜索更多' }))
     await waitFor(() => expect(mocks.apiPost).toHaveBeenCalledTimes(1))
     expect(mocks.apiPost.mock.calls[0][0]).toBe('search/resource/author')
     expect(mocks.apiPost.mock.calls[0][1]).toEqual({
@@ -780,93 +785,132 @@ describe('resource page search flow', () => {
       author_id: 'publisher',
       registration_id: 'batch',
     })
-    expect(await screen.findByRole('link', { name: '合集乙' })).toBeVisible()
-    expect(screen.getByRole('status', { name: '本页搜索情况' })).toHaveTextContent('频道新增 1')
+    expect(await screen.findByText('合集乙')).toBeVisible()
+    expect(screen.getByText('合集甲')).toBeVisible()
+    expect(screen.getAllByRole('link', { name: '查看播放列表' })).toHaveLength(2)
+    expect(screen.getByRole('status', { name: '本页搜索情况' })).toHaveTextContent('补查新增 1')
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '4')
-    expect(screen.queryByRole('button', { name: '在频道内搜索本剧' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在频道内搜索更多' })).toBeNull()
     expect(screen.queryByText('错误修改')).toBeNull()
     expect(screen.getAllByRole('article')[1]).toHaveTextContent('剧集视频 second')
     await fireEvent.click(screen.getByRole('button', { name: '来源顺序' }))
     expect(screen.getAllByRole('article')[1]).toHaveTextContent('剧集视频 first')
   })
 
-  it('filters one playlist across publishing channels without duplicating entries and restores mixed results', async () => {
-    const first = episodeVideo('A', 1, { playlists: [playlist, { ...playlist, id: 'B', title: '合集乙' }] })
+  it('shows each list once across channels and shares the download receipt without counting a video twice', async () => {
+    const first = episodeVideo('A', 1, { playlists: [playlist] })
+    const duplicate = episodeVideo('A', 1, { playlists: [playlist, otherList] })
     const second = episodeVideo('B', 2, { playlists: [playlist], author_id: 'channel2', author_name: '发布乙' })
-    const user = userEvent.setup()
-    // 使用真实浮层，Teleport 桩会丢弃 Vuetify 的菜单内容。
-    await renderResource(tvRoute, false, false, { ...pageStubs, Teleport: false })
-    finishStream(await latestEventSource(), [first, second, createTorrent(), episodeVideo('C', 3)])
-    await user.click(await screen.findByRole('button', { name: '按播放列表' }))
-    const picker = await screen.findByRole('combobox', { name: /播放列表/ })
-    expect(screen.getAllByRole('button', { name: '展开视频' })).toHaveLength(2)
-    expect(screen.queryByRole('link', { name: '发布频道' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '在频道内搜索本剧' })).toBeNull()
-    expect(screen.getByText('剧集视频 C')).toBeVisible()
-    await user.click(screen.getAllByRole('button', { name: '展开视频' })[0])
-    expect(screen.getAllByRole('article')).toHaveLength(4)
-    expect(screen.getAllByRole('button', { name: '收起视频' })).toHaveLength(1)
-    await user.click(screen.getByRole('button', { name: '展开视频' }))
-    expect(screen.getAllByRole('article')).toHaveLength(5)
-    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '4')
-    await user.click(picker)
-    const option = await screen.findByRole('option', { name: /合集甲/ })
-    expect(option).toHaveTextContent('2 个相关视频')
-    await user.click(option)
-    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
-    expect(screen.getAllByRole('article')).toHaveLength(2)
-    expect(screen.getByText('发布乙')).toBeVisible()
-    expect(screen.queryByTestId('torrent-card')).toBeNull()
-    await user.click(picker)
-    await user.click(await screen.findByRole('option', { name: /不限列表/ }))
-    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '4')
-    expect(screen.getByTestId('torrent-card')).toBeVisible()
-  })
-
-  it('keeps the selected playlist when every matching video is hidden', async () => {
-    const user = userEvent.setup()
-    await renderResource(tvRoute, false, false, { ...pageStubs, Teleport: false })
-    finishStream(await latestEventSource(), [
-      createTorrent(),
-      episodeVideo('weak', 1, { playlists: [playlist], match_level: 'low' }),
+    mocks.apiPost.mockResolvedValue({ success: true, data: { download_id: 'resource:' + 'a'.repeat(64) } })
+    await renderResource(tvRoute, false, true)
+    finishStream(await latestEventSource(), [first, duplicate, second, createTorrent(), episodeVideo('C', 3)])
+    expect(await screen.findByText('合集甲')).toBeVisible()
+    expect(screen.getByText('合集乙')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /按频道|按播放列表|全部视频/ })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: /播放列表/ })).toBeNull()
+    expect(screen.queryByText('+1')).toBeNull()
+    expect(screen.getAllByRole('link', { name: '查看播放列表' }).map(link => link.getAttribute('href'))).toEqual([
+      playlist.page_url,
+      otherList.page_url,
     ])
-    await user.click(await screen.findByRole('button', { name: '按播放列表' }))
-    const picker = await screen.findByRole('combobox', { name: /播放列表/ })
-    await user.click(picker)
-    const option = await screen.findByRole('option', { name: /合集甲/ })
-    expect(option).toHaveTextContent('0 个相关视频')
-    await user.click(option)
-    expect(screen.getByRole('status', { name: '已隐藏 1 个低匹配视频' })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: '显示低匹配 (1)' }))
-    expect(screen.getByRole('article')).toHaveTextContent('剧集视频 weak')
-    await user.click(picker)
-    expect(await screen.findByRole('option', { name: /合集甲/ })).toHaveTextContent('1 个相关视频')
-    await user.click(await screen.findByRole('option', { name: /合集甲/ }))
-    await user.click(screen.getByRole('button', { name: '隐藏低匹配 (1)' }))
-    expect(screen.getByRole('status', { name: '已隐藏 1 个低匹配视频' })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: '按频道' }))
+    expect(screen.getByRole('link', { name: '发布频道' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '在频道内搜索更多' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '加载播放列表中的更多视频' })).toBeNull()
+    expect(screen.queryByText('剧集视频 C')).toBeNull()
+    const toggles = screen.getAllByRole('button', { name: '展开视频' })
+    expect(toggles).toHaveLength(3)
+    await fireEvent.click(toggles[0])
+    await fireEvent.click(toggles[1])
+    expect(screen.getByText('发布乙')).toBeVisible()
+    expect(screen.getAllByText('剧集视频 A')).toHaveLength(2)
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '4')
     expect(screen.getByTestId('torrent-card')).toBeVisible()
+    expect(mocks.apiPost).not.toHaveBeenCalled()
+    const submit = screen.getAllByRole('button', { name: '入库' })[0]
+    await waitFor(() => expect(submit).toBeEnabled())
+    await fireEvent.click(submit)
+    await fireEvent.click(await screen.findByRole('button', { name: '确认入库' }))
+    await waitFor(() => expect(screen.getAllByText('已入库')).toHaveLength(2))
+    expect(mocks.apiPost).toHaveBeenCalledOnce()
   })
 
-  it('allows retry after failure and closes the author action on empty success', async () => {
-    mocks.apiPost.mockRejectedValueOnce(new Error('internal')).mockResolvedValueOnce({ success: true, data: [] })
+  it('hides and restores weak-only playlists while counting the hidden video once', async () => {
     await renderResource(tvRoute)
     finishStream(await latestEventSource(), [
-      episodeVideo('one', 1, { playlists: [playlist, { ...playlist, id: 'B', title: '合集乙' }] }),
+      createTorrent(),
+      episodeVideo('weak', 1, { playlists: [playlist, otherList], match_level: 'low' }),
     ])
+    const toggle = await screen.findByRole('button', { name: '显示低匹配 (1)' })
+    expect(screen.queryByText('合集甲')).toBeNull()
+    await fireEvent.click(toggle)
+    expect(screen.getByText('合集甲')).toBeVisible()
+    expect(screen.getByText('合集乙')).toBeVisible()
+    expect(screen.getAllByText('已识别 0 集')).toHaveLength(2)
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
+    await fireEvent.click(screen.getByRole('button', { name: '隐藏低匹配 (1)' }))
+    expect(screen.queryByText('合集乙')).toBeNull()
+    expect(screen.getByTestId('torrent-card')).toBeVisible()
+    expect(mocks.apiPost).not.toHaveBeenCalled()
+  })
+
+  it('loads only the unread playlist, regroups existing videos and hides the action when coverage is complete', async () => {
+    const more = '加载播放列表中的更多视频'
+    const anchor = episodeVideo('first', 1, { playlists: [unreadList], season_episode_count: 3, can_expand: false })
+    const other = episodeVideo('other', 2, { author_id: 'other', author_name: '频道乙' })
+    const moved = episodeVideo('other', 15, { playlists: [unreadList], title: '越权改写' })
+    const last = episodeVideo('third', 3, { playlists: [unreadList] })
+    mocks.apiPost
+      .mockResolvedValueOnce({ success: true, data: [moved] })
+      .mockResolvedValueOnce({ success: true, data: [last, last] })
+    await renderResource(tvRoute)
+    finishStream(await latestEventSource(), [anchor, other])
+    const load = await screen.findByRole('button', { name: more })
+    await waitFor(() => expect(load).toBeEnabled())
+    expect(screen.getByText('频道乙')).toBeVisible()
+    await fireEvent.click(load)
+    expect(await screen.findByText('已识别 2/3 集')).toBeVisible()
+    expect(mocks.apiPost.mock.calls[0][0]).toBe('search/resource/playlist')
+    expect(mocks.apiPost.mock.calls[0][1]).toEqual({
+      media_source: 'themoviedb',
+      media_type: '电视剧',
+      media_id: '1396',
+      season: 0,
+      source_id: 'youtube',
+      type_id: 'youtube.video',
+      resource_id: 'first',
+      playlist_id: 'A',
+      registration_id: 'batch',
+    })
+    expect(screen.queryByRole('link', { name: '发布频道' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在频道内搜索更多' })).toBeNull()
+    expect(screen.queryByText('越权改写')).toBeNull()
+    expect(screen.getByText('频道乙')).toBeVisible()
+    expect(screen.getByText('剧集视频 other')).toBeVisible()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
+    await fireEvent.click(screen.getByRole('button', { name: more }))
+    expect(await screen.findByText('已识别 3/3 集')).toBeVisible()
+    expect(screen.queryByRole('button', { name: more })).toBeNull()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
+    expect(mocks.apiPost).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { name: '在频道内搜索更多', playlists: undefined },
+    { name: '加载播放列表中的更多视频', playlists: [unreadList] },
+  ])('allows retry after failure and closes $name on empty success', async ({ name, playlists }) => {
+    mocks.apiPost.mockRejectedValueOnce(new Error('internal')).mockResolvedValueOnce({ success: true, data: [] })
+    await renderResource(tvRoute)
+    finishStream(await latestEventSource(), [episodeVideo('one', 1, { playlists })])
     expect(await screen.findByRole('button', { name: '展开视频' })).toBeVisible()
     expect(screen.queryByRole('article')).toBeNull()
-    expect(screen.getByRole('link', { name: '合集甲' })).toBeVisible()
-    expect(screen.queryByRole('link', { name: '合集乙' })).toBeNull()
-    await waitFor(() => expect(screen.getByRole('button', { name: '在频道内搜索本剧' })).toBeEnabled())
-    await fireEvent.click(screen.getByRole('button', { name: '在频道内搜索本剧' }))
+    await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled())
+    await fireEvent.click(screen.getByRole('button', { name }))
     expect(await screen.findByText(/加载失败，请重试/)).toBeVisible()
-    expect(screen.getByRole('link', { name: '合集乙' })).toBeVisible()
     expect(screen.getByRole('article')).toHaveTextContent('剧集视频 one')
-    await waitFor(() => expect(screen.getByRole('button', { name: '在频道内搜索本剧' })).toBeEnabled())
-    await fireEvent.click(screen.getByRole('button', { name: '在频道内搜索本剧' }))
+    await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled())
+    await fireEvent.click(screen.getByRole('button', { name }))
     expect(await screen.findByText(/暂无其他相关视频/)).toBeVisible()
-    expect(screen.queryByRole('button', { name: '在频道内搜索本剧' })).toBeNull()
+    expect(screen.queryByRole('button', { name })).toBeNull()
     expect(mocks.apiPost).toHaveBeenCalledTimes(2)
   })
 
@@ -876,10 +920,10 @@ describe('resource page search flow', () => {
     const results = [episodeVideo('first', 1, { can_expand: false }), episodeVideo('second', 2, { can_expand: false })]
     mocks.apiGet.mockResolvedValueOnce({ success: true, data: { params: tvRoute.query, diagnostics, results } })
     await renderResource()
-    expect(await screen.findByRole('status', { name: '本页搜索情况' })).toHaveTextContent('初次保留 1 · 频道新增 1')
+    expect(await screen.findByRole('status', { name: '本页搜索情况' })).toHaveTextContent('初次保留 1 · 补查新增 1')
     await fireEvent.click(screen.getByRole('button', { name: '展开视频' }))
     expect(screen.getAllByRole('article')).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: '在频道内搜索本剧' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在频道内搜索更多' })).toBeNull()
   })
 
   it('limits channel loading to one request and ignores late results after a new search', async () => {
@@ -891,7 +935,7 @@ describe('resource page search flow', () => {
     )
     const rendered = await renderResource(tvRoute)
     finishStream(await latestEventSource(), [episodeVideo('one', 1)])
-    const load = await screen.findByRole('button', { name: '在频道内搜索本剧' })
+    const load = await screen.findByRole('button', { name: '在频道内搜索更多' })
     await waitFor(() => expect(load).toBeEnabled())
     await fireEvent.click(load)
     await fireEvent.click(load)
@@ -906,7 +950,7 @@ describe('resource page search flow', () => {
     expect(screen.queryByRole('button', { name: '展开视频' })).toBeNull()
     useUserStore().userID = 811
     await nextTick()
-    expect(screen.queryByRole('button', { name: '在频道内搜索本剧' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在频道内搜索更多' })).toBeNull()
   })
 
   it('discards an in-flight author response after permissions change', async () => {
@@ -920,13 +964,13 @@ describe('resource page search flow', () => {
     finishStream(await latestEventSource(), [episodeVideo('one', 1)])
     expect(await screen.findByRole('button', { name: '展开视频' })).toBeVisible()
     expect(screen.queryByRole('article')).toBeNull()
-    await waitFor(() => expect(screen.getByRole('button', { name: '在频道内搜索本剧' })).toBeEnabled())
-    await fireEvent.click(screen.getByRole('button', { name: '在频道内搜索本剧' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '在频道内搜索更多' })).toBeEnabled())
+    await fireEvent.click(screen.getByRole('button', { name: '在频道内搜索更多' }))
     await waitFor(() => expect(mocks.apiPost).toHaveBeenCalledTimes(1))
     useUserStore().permissions.search = false
     finish({ success: true, data: [episodeVideo('late', 2)] })
     await flushAsyncWork()
-    expect(screen.queryByRole('button', { name: '在频道内搜索本剧' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在频道内搜索更多' })).toBeNull()
     await fireEvent.click(screen.getByRole('button', { name: '展开视频' }))
     expect(screen.getAllByRole('article')).toHaveLength(1)
   })

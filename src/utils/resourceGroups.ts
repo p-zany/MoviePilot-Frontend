@@ -1,9 +1,13 @@
-import type { ResourceContext, SearchResource } from '@/api/types'
-import { isResourceContext, resourceDisplayUrl, resourceSourceName } from './resourceDownload'
+import type { ResourceContext, ResourcePlaylist, SearchResource } from '@/api/types'
+import { isResourceContext, resourceDisplayUrl } from './resourceDownload'
 
-/** 频道和列表共享媒体与季边界，分组维度也参与身份，避免重名或切换视图时串组。 */
+/** 同一来源、注册批次和剧季中的视频共享分组与补查范围。 */
+function scope({ media_source, media_type, media_id, season, source_id, type_id, registration_id }: SearchResource) {
+  return JSON.stringify([media_source, media_type, media_id, season, source_id, type_id, registration_id])
+}
+
 function groupKey(resource: SearchResource, kind: 'channel' | 'playlist', id?: string | null) {
-  const { media_source, media_type, media_id, source_id, season } = resource
+  const { media_source, media_type, media_id, season } = resource
   if (
     media_type !== '电视剧' ||
     typeof id !== 'string' ||
@@ -15,103 +19,49 @@ function groupKey(resource: SearchResource, kind: 'channel' | 'playlist', id?: s
     season < 0
   )
     return ''
-  return JSON.stringify([kind, media_source, media_id, source_id, season, id])
+  return JSON.stringify([scope(resource), kind, id])
 }
 
-/** 只按实际发布者的稳定编号分组。 */
-export function resourceAuthorKey({ resource }: ResourceContext) {
-  return groupKey(resource, 'channel', resource.author_id)
+/** 未经校验的外链不能用于展示或补查，分组只认稳定编号。 */
+function resourcePlaylists(resource: SearchResource): ResourcePlaylist[] {
+  if (!Array.isArray(resource.playlists)) return []
+  return resource.playlists.filter(
+    list => groupKey(resource, 'playlist', list?.id) && typeof list.title === 'string' && list.title.trim(),
+  )
 }
 
-/** 追查频道只发锚点身份，不能由用户指定链接、标题或改写检索意图。 */
-export function authorRequest(item: ResourceContext) {
-  const {
-    media_source,
-    media_type,
-    media_id,
-    season,
-    source_id,
-    type_id,
-    resource_id,
-    author_id,
-    registration_id,
-    can_expand,
-  } = item.resource
-  if (can_expand !== true || !resourceAuthorKey(item) || !registration_id) return null
-  return { media_source, media_type, media_id, season, source_id, type_id, resource_id, author_id, registration_id }
+/** 相同视频只追加收录关系，保留第一条的交付身份、权限、标题与入库目标。 */
+function mergeMemberships(old: ResourceContext, incoming: ResourceContext) {
+  const known = resourcePlaylists(old.resource)
+  const lists = new Map(known.map(list => [list.id, list]))
+  const before = lists.size
+  for (const list of resourcePlaylists(incoming.resource)) {
+    if (!lists.has(list.id)) lists.set(list.id, list)
+  }
+  if (lists.size === before) return old
+  return { ...old, resource: { ...old.resource, playlists: [...lists.values()] } }
 }
 
-/** 同一批次的同季视频只更新列表归属。不能用补充响应改写原有标题、入库目标或交付权限。 */
-export function appendAuthorResults(items: ResourceContext[], anchor: ResourceContext, added: unknown[]) {
-  const key = resourceAuthorKey(anchor)
-  const { registration_id } = anchor.resource
-  if (!key || !registration_id || !items.includes(anchor)) return { results: items, changed: false }
-  const belongs = (item: ResourceContext) =>
-    resourceAuthorKey(item) === key &&
-    item.resource.registration_id === registration_id &&
-    item.resource.type_id === anchor.resource.type_id
-  const identity = (item: ResourceContext) => JSON.stringify([item.resource.type_id, item.resource.resource_id])
+/** 在筛选和计数前合并同一剧季中重复出现的视频，电影继续沿用原始结果。 */
+export function uniqueResources(items: ResourceContext[]) {
+  const results: ResourceContext[] = []
   const byVideo = new Map<string, number>()
-  const results = items.map((item, index) => {
-    if (!belongs(item)) return item
-    byVideo.set(identity(item), index)
-    return { ...item, resource: { ...item.resource, can_expand: false } }
-  })
-  let changed = false
-  for (const item of added) {
-    if (!isResourceContext(item) || !belongs(item)) continue
-    const id = identity(item)
-    const index = byVideo.get(id)
-    if (index === undefined) {
-      byVideo.set(id, results.length)
-      results.push({ ...item, resource: { ...item.resource, can_expand: false } })
-      changed = true
-      continue
-    }
-    if (!Array.isArray(item.resource.playlists)) continue
-    const old = results[index].resource
-    const playlists = new Map((old.playlists || []).map(list => [list.id, list]))
-    for (const list of item.resource.playlists) {
-      if (!list?.id || playlists.has(list.id)) continue
-      playlists.set(list.id, list)
-      changed = true
-    }
-    results[index] = { ...results[index], resource: { ...old, playlists: [...playlists.values()] } }
-  }
-  return { results, changed }
-}
-
-/** 列表的外链先经过与原视频相同的白名单校验，缺失链接仍允许按列表筛选。 */
-export function resourcePlaylists({ resource }: ResourceContext) {
-  const lists = Array.isArray(resource.playlists) ? resource.playlists : []
-  return lists
-    .filter(list => typeof list?.id === 'string' && list.id && typeof list.title === 'string' && list.title.trim())
-    .map(({ id, title, page_url }) => ({
-      key: groupKey(resource, 'playlist', id),
-      title,
-      url: resourceDisplayUrl(page_url),
-    }))
-    .filter(list => list.key)
-}
-
-/** 同一条目进入多个列表时，分别统计各列表，不复制搜索结果。 */
-export function playlistOptions(items: ResourceContext[], visible?: ReadonlySet<ResourceContext>) {
-  const lists = new Map<string, { key: string; title: string; url?: string; source: string; count: number }>()
-  const seen = new Set<string>()
   for (const item of items) {
-    if (item.resource.media_type !== '电视剧') continue
-    // 仅有低匹配的列表也保留选中项，方便恢复显示。数量按当前可见的不同视频统计。
-    const count = visible && !visible.has(item) ? 0 : 1
-    for (const list of resourcePlaylists(item)) {
-      const key = JSON.stringify([list.key, item.resource.type_id, item.resource.resource_id])
-      if (seen.has(key)) continue
-      seen.add(key)
-      const entry = lists.get(list.key)
-      if (entry) entry.count += count
-      else lists.set(list.key, { ...list, source: resourceSourceName(item.resource), count })
-    }
+    const { resource } = item
+    const key = resource.media_type === '电视剧' && JSON.stringify([scope(resource), resource.resource_id])
+    const index = key ? byVideo.get(key) : undefined
+    if (index === undefined) {
+      if (key) byVideo.set(key, results.length)
+      results.push(item)
+    } else results[index] = mergeMemberships(results[index], item)
   }
-  return Array.from(lists.values())
+  return results
+}
+
+interface Playlist {
+  id: string
+  title: string
+  url?: string
 }
 
 const matchPriority = { high: 0, possible: 1, low: 2 }
@@ -132,10 +82,6 @@ function sortOnline(items: ResourceContext[], original: boolean) {
     ({ resource: a }, { resource: b }) => sources.get(a.source_id)! - sources.get(b.source_id)! || order(a) - order(b),
   )
 }
-
-/** 结果页只改变浏览方式，原候选身份和交付状态始终按视频保留。 */
-export type ResourceView = 'channel' | 'playlist' | 'videos'
-type Playlist = ReturnType<typeof resourcePlaylists>[number]
 
 /** 同一个视频可以出现在多个播放列表中。列表卡片不借用成员的频道查询能力。 */
 export interface ResourceGroup {
@@ -164,12 +110,78 @@ function orderEpisodes(group: ResourceContext[]) {
   group.sort((a, b) => priority(a) - priority(b) || number(a) - number(b))
 }
 
+/** 只发送当前分组授权的锚点身份。未读列表和频道补查互不借用权限。 */
+export function groupRequest({ items, playlist, key }: ResourceGroup) {
+  const anchor = items.find(({ resource }) => {
+    if (!resource.registration_id) return false
+    if (playlist) return resourcePlaylists(resource).some(list => list.id === playlist.id && list.can_expand === true)
+    return resource.can_expand === true && groupKey(resource, 'channel', resource.author_id) === key
+  })
+  if (!anchor) return
+  const { media_source, media_type, media_id, season, source_id, type_id, resource_id, author_id, registration_id } =
+    anchor.resource
+  const base = { media_source, media_type, media_id, season, source_id, type_id, resource_id, registration_id }
+  return playlist
+    ? { anchor, path: 'search/resource/playlist', body: { ...base, playlist_id: playlist.id } }
+    : { anchor, path: 'search/resource/author', body: { ...base, author_id } }
+}
+
+/** 合并同批次同剧季的补查结果。频道只查一次，列表按这次返回的剩余状态继续。 */
+export function appendGroupResults(
+  items: ResourceContext[],
+  request: NonNullable<ReturnType<typeof groupRequest>>,
+  added: unknown[],
+) {
+  const { anchor, body } = request
+  const target = scope(anchor.resource)
+  const listId = 'playlist_id' in body ? body.playlist_id : undefined
+  const matches = ({ resource }: ResourceContext) => scope(resource) === target
+  const incoming = added
+    .filter(isResourceContext)
+    .filter(
+      item =>
+        matches(item) &&
+        (listId
+          ? resourcePlaylists(item.resource).some(list => list.id === listId)
+          : item.resource.author_id === anchor.resource.author_id),
+    )
+  if (added.length && !incoming.length) throw new Error('Invalid group response')
+
+  // 其他组的新成员沿用已有列表状态，避免频道补查重新打开已读完的列表。
+  const unread = new Map<string, boolean>()
+  for (const item of items) {
+    if (!matches(item)) continue
+    for (const list of resourcePlaylists(item.resource)) {
+      unread.set(list.id, unread.get(list.id) || list.can_expand === true)
+    }
+  }
+  if (listId)
+    unread.set(
+      listId,
+      incoming.some(item =>
+        resourcePlaylists(item.resource).some(list => list.id === listId && list.can_expand === true),
+      ),
+    )
+
+  const merged = uniqueResources([...items, ...incoming])
+  const changed = merged.length > items.length || merged.some((item, index) => item !== items[index])
+  const results = merged.map(item => {
+    if (!matches(item)) return item
+    const { resource } = item
+    const closeChannel = !listId && resource.author_id === anchor.resource.author_id
+    const playlists = resourcePlaylists(resource).map(list =>
+      unread.has(list.id) ? { ...list, can_expand: unread.get(list.id) } : list,
+    )
+    return { ...item, resource: { ...resource, can_expand: closeChannel ? false : resource.can_expand, playlists } }
+  })
+  return { results, changed }
+}
+
 /** 先筛选再聚合。展示行用独立对象，让同一首条视频在各列表中拥有不同的虚拟网格键。 */
-export function groupResources(items: ResourceContext[], original: boolean, view: ResourceView, single: boolean) {
+export function groupResources(items: ResourceContext[], original: boolean, single: boolean) {
   const groups = new Map<ResourceContext, ResourceGroup>()
   const byKey = new Map<string, ResourceGroup>()
   const heads: ResourceContext[] = []
-  const unlisted: ResourceContext[] = []
   const sorted = sortOnline(items, original)
   const seen = new Set<string>()
 
@@ -190,20 +202,21 @@ export function groupResources(items: ResourceContext[], original: boolean, view
   }
 
   for (const item of sorted) {
-    if (view === 'playlist') {
-      const lists = resourcePlaylists(item)
-      if (!lists.length) unlisted.push(item)
-      for (const list of lists) append(item, list.key, list)
-      continue
+    const lists = resourcePlaylists(item.resource)
+    if (lists.length) {
+      for (const { id, title, page_url } of lists) {
+        const key = groupKey(item.resource, 'playlist', id)
+        append(item, key, { id, title, url: resourceDisplayUrl(page_url) })
+      }
+    } else {
+      const key = groupKey(item.resource, 'channel', item.resource.author_id)
+      if (key) append(item, key)
+      else heads.push(item)
     }
-    const key = view === 'channel' && resourceAuthorKey(item)
-    if (key) append(item, key)
-    else heads.push(item)
   }
 
   if (!original && !single) {
     for (const group of groups.values()) orderEpisodes(group.items)
-    if (view === 'videos') orderEpisodes(heads)
   }
   if (original && single) {
     for (const { items: members } of groups.values()) {
@@ -211,5 +224,5 @@ export function groupResources(items: ResourceContext[], original: boolean, view
       if (index > 0) members.unshift(...members.splice(index, 1))
     }
   }
-  return { heads: heads.concat(unlisted), groups }
+  return { heads, groups }
 }

@@ -5,7 +5,6 @@ import { VCard } from 'vuetify/components'
 import type { ResourceContext } from '@/api/types'
 import { resourceVersionKey } from '@/utils/resourceDownload'
 import { resourceCardKey } from './resourceInteraction'
-import ResourceLinks from './ResourceLinks.vue'
 
 /** 卡片和行共享内容，列表模式沿用外层面板材质。 */
 const props = defineProps<{ item: ResourceContext; viewType: 'row' | 'card'; grouped?: boolean }>()
@@ -92,7 +91,6 @@ const failedImage = ref<string>()
           {{ state.outcome === 'denied' ? t('resource.online.denied') : t('resource.online.failed') }}
         </span>
       </component>
-      <ResourceLinks v-if="!grouped" :items="[item]" />
       <VCardActions class="version__action pa-2" aria-live="polite">
         <a
           v-if="version.pageUrl"
@@ -146,7 +144,7 @@ const failedImage = ref<string>()
 .version {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 1fr auto auto;
+  grid-template-rows: 1fr auto;
   overflow-wrap: anywhere;
 }
 
@@ -268,16 +266,10 @@ button.version__body:focus-visible {
 @container (min-width: 40rem) {
   .version--row {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: 1fr auto;
-  }
-
-  .version--row :deep(.resource-links) {
-    grid-row: 2;
-    grid-column: 1;
+    grid-template-rows: 1fr;
   }
 
   .version--row .version__action {
-    grid-row: 1 / 3;
     grid-column: 2;
   }
 

@@ -3,13 +3,12 @@ import { computed, inject, ref, useId } from 'vue'
 import { VCard } from 'vuetify/components'
 import { useI18n } from 'vue-i18n'
 import type { ResourceContext } from '@/api/types'
-import { authorControlsKey } from '@/composables/useResourceAuthors'
+import { groupControlsKey } from '@/composables/useResourceGroups'
 import { resourceDisplayUrl, resourceSourceName, resourceVersionKey } from '@/utils/resourceDownload'
 import { episodeCoverage, type ResourceGroup } from '@/utils/resourceGroups'
 import OnlineResourceCard from './OnlineResourceCard.vue'
-import ResourceLinks from './ResourceLinks.vue'
 
-/** 频道和列表始终展示摘要，只有明确搜索单集时优先直达频道内的最佳候选。 */
+/** 频道和列表始终展示摘要，只有明确搜索单集时优先直达组内的最佳候选。 */
 const props = defineProps<{
   item: ResourceContext
   group?: ResourceGroup
@@ -17,11 +16,18 @@ const props = defineProps<{
   viewType: 'row' | 'card'
 }>()
 const { t } = useI18n()
-const controls = inject(authorControlsKey)
+const controls = inject(groupControlsKey)
 const state = computed(() => (props.group ? controls?.(props.group) : undefined))
 const members = computed(() => props.group?.items ?? [])
 const playlist = computed(() => props.group?.playlist)
-const direct = computed(() => props.single && !playlist.value)
+const direct = computed(() => props.single)
+const link = computed(() =>
+  playlist.value
+    ? playlist.value.url
+    : members.value.map(item => resourceDisplayUrl(item.resource.author_url)).find(Boolean),
+)
+const loadLabel = computed(() => t(playlist.value ? 'resource.online.searchPlaylist' : 'resource.online.searchAuthor'))
+const kind = computed(() => t(playlist.value ? 'resource.online.playlist' : 'resource.online.channel'))
 const details = computed(() => (direct.value ? members.value.slice(1) : members.value))
 const title = computed(
   () =>
@@ -43,9 +49,8 @@ const videosId = useId()
     class="online-author"
     :class="{ 'online-playlist': playlist }"
   >
-    <OnlineResourceCard v-if="direct" :item="members[0]" view-type="row" grouped />
     <button
-      v-else
+      v-if="!direct"
       type="button"
       class="author-summary"
       :aria-expanded="state.expanded"
@@ -63,26 +68,51 @@ const videosId = useId()
       <span class="author-caption">
         <span class="author-name font-weight-semibold text-high-emphasis" :title="title || undefined">{{ title }}</span>
         <span class="text-muted-foreground text-caption"
-          >{{ resourceSourceName(item.resource) }} · S{{ String(item.resource.season).padStart(2, '0') }}</span
+          >{{ resourceSourceName(item.resource) }} · {{ kind }} · S{{
+            String(item.resource.season).padStart(2, '0')
+          }}</span
         >
       </span>
       <VChip color="info" size="x-small" variant="tonal" class="rounded-sm">{{ t('resource.online.title') }}</VChip>
     </button>
-    <div v-if="!direct || details.length" class="author-meta text-muted-foreground text-caption">
-      <span>{{ t('resource.online.videos', { count: members.length }) }}</span>
-      <span v-if="!direct">{{
-        t(coverage.total ? 'resource.online.coverage' : 'resource.online.identified', coverage)
-      }}</span>
+    <div v-else class="author-caption px-4 pt-3">
+      <span class="text-muted-foreground text-caption">{{ kind }}</span>
+      <span class="author-name font-weight-semibold text-high-emphasis" :title="title || undefined">{{ title }}</span>
     </div>
-    <a v-if="playlist?.url" class="playlist-link" :href="playlist.url" target="_blank" rel="noopener noreferrer">
-      <VIcon icon="mdi-playlist-play" size="17" />
-      {{ t('resource.online.openPlaylist') }}
+    <div class="author-meta text-muted-foreground text-caption">
+      <span>{{ t('resource.online.videos', { count: members.length }) }}</span>
+      <span class="author-coverage">
+        <span>{{ t(coverage.total ? 'resource.online.coverage' : 'resource.online.identified', coverage) }}</span>
+        <VBtn
+          v-if="state.available && coverage.total !== coverage.count"
+          color="primary"
+          variant="text"
+          size="small"
+          icon
+          :aria-label="loadLabel"
+          :loading="state.pending"
+          :disabled="state.disabled"
+          @click="state.load"
+        >
+          <VIcon icon="mdi-magnify" size="18" />
+          <VTooltip activator="parent" location="top">{{ loadLabel }}</VTooltip>
+        </VBtn>
+      </span>
+    </div>
+    <a
+      v-if="link"
+      :class="playlist ? 'playlist-link' : 'author-link'"
+      :href="link"
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      <VIcon :icon="playlist ? 'mdi-playlist-play' : 'mdi-account-circle-outline'" size="17" />
+      {{ t(playlist ? 'resource.online.openPlaylist' : 'resource.online.channel') }}
       <VIcon icon="mdi-open-in-new" size="13" />
     </a>
-    <ResourceLinks v-else-if="!playlist" :items="members" :channel="!direct" :compact="!state.expanded" />
-    <div v-if="details.length || state.available" class="author-actions">
+    <OnlineResourceCard v-if="direct" :item="members[0]" view-type="row" grouped />
+    <div v-if="details.length" class="author-actions">
       <VBtn
-        v-if="details.length"
         variant="text"
         color="primary"
         size="small"
@@ -92,18 +122,6 @@ const videosId = useId()
         @click="state.toggle"
       >
         {{ t(state.expanded ? 'resource.online.collapse' : 'resource.online.expand') }}
-      </VBtn>
-      <VBtn
-        v-if="state.available"
-        color="primary"
-        :variant="coverage.total === coverage.count ? 'text' : 'tonal'"
-        size="small"
-        prepend-icon="mdi-magnify"
-        :loading="state.pending"
-        :disabled="state.disabled"
-        @click="state.load"
-      >
-        {{ t('resource.online.searchAuthor') }}
       </VBtn>
     </div>
     <span v-if="state.status" role="status" class="px-4 pb-2 text-caption">{{
@@ -122,7 +140,7 @@ const videosId = useId()
 </template>
 
 <style scoped>
-/* 频道展开时仅撑开本卡，覆盖虚拟网格给所有直接子项设置的等高。 */
+/* 分组展开时仅撑开本卡，覆盖虚拟网格给所有直接子项设置的等高。 */
 .online-author.v-card {
   block-size: auto;
 }
@@ -170,7 +188,14 @@ const videosId = useId()
   flex: none;
   max-inline-size: none;
 }
+.author-coverage {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2rem;
+  gap: 0.125rem;
+}
 .author-meta,
+.author-link,
 .playlist-link,
 .author-actions {
   display: flex;
@@ -179,6 +204,7 @@ const videosId = useId()
   flex-wrap: wrap;
   gap: 0.25rem 1rem;
 }
+.author-link,
 .playlist-link {
   align-self: start;
   color: var(--mp-primary-fg);
@@ -186,6 +212,8 @@ const videosId = useId()
   gap: 0.25rem;
   font-size: var(--mp-text-subbody);
 }
+.author-link:hover,
+.author-link:focus-visible,
 .playlist-link:hover,
 .playlist-link:focus-visible {
   text-decoration: underline;
@@ -195,7 +223,6 @@ const videosId = useId()
   padding: 0.625rem 1rem;
   /* 视图切换悬浮按钮占右下角 56px，窄屏同样留出点击区域。 */
   padding-inline-end: 4rem;
-  justify-content: space-between;
 }
 .author-actions .v-btn {
   padding-inline: 0.625rem;

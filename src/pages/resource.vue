@@ -18,8 +18,8 @@ import { formatResourceEpisode, isResourceContext, resourceVersionKey } from '@/
 import ResourceResults from '@/components/cards/ResourceResults.vue'
 import OnlineResourceGroup from '@/components/cards/OnlineResourceGroup.vue'
 import ResourceDisplayOptions from '@/components/filter/ResourceDisplayOptions.vue'
-import { groupResources, resourceAuthorKey, resourcePlaylists, type ResourceView } from '@/utils/resourceGroups'
-import { useResourceAuthors } from '@/composables/useResourceAuthors'
+import { groupResources, uniqueResources } from '@/utils/resourceGroups'
+import { useResourceGroups } from '@/composables/useResourceGroups'
 import TorrentCard from '@/components/cards/TorrentCard.vue'
 import TorrentItem from '@/components/cards/TorrentItem.vue'
 import SubtitleCard from '@/components/cards/SubtitleCard.vue'
@@ -388,55 +388,34 @@ function matchesMusicMode(context: Context) {
 
 // 先应用本页筛选，再隐藏低匹配、分组。保留完整的候选和回执，切换时无需重新搜索。
 const sourceOrder = ref(false)
-const authorVideoCount = ref(0)
-const playlist = ref('')
-const resourceView = ref<ResourceView>('channel')
+const addedVideoCount = ref(0)
 const showLow = ref(false)
-// 列表菜单也遵循当前站点、季集和匹配度筛选，但不受所选列表本身限制。
-const visibleAcrossLists = computed(() =>
+const visibleResources = computed(() =>
   showLow.value
     ? torrentFilter.filteredResources.value
     : torrentFilter.filteredResources.value.filter(item => item.resource.match_level !== 'low'),
 )
-const inSelectedList = (item: ResourceContext) =>
-  !playlist.value || resourcePlaylists(item).some(list => list.key === playlist.value)
 const lowCount = computed(
-  () =>
-    torrentFilter.filteredResources.value.filter(item => item.resource.match_level === 'low' && inSelectedList(item))
-      .length,
+  () => torrentFilter.filteredResources.value.filter(item => item.resource.match_level === 'low').length,
 )
-const visibleResources = computed(() => visibleAcrossLists.value.filter(inSelectedList))
-const online = computed(() =>
-  groupResources(
-    visibleResources.value,
-    sourceOrder.value,
-    playlist.value ? 'videos' : resourceView.value,
-    Boolean(episodeTarget.value),
-  ),
-)
+const online = computed(() => groupResources(visibleResources.value, sourceOrder.value, Boolean(episodeTarget.value)))
 // 虚拟网格可能为行对象添加响应式代理，按展示行原对象找到对应频道或列表。
 const groupFor = (item: ResourceContext) => online.value.groups.get(toRaw(item))
-watch(resourceView, () => {
-  playlist.value = ''
-})
 watch(
   resourceBatch,
   () => {
-    authorVideoCount.value = 0
+    addedVideoCount.value = 0
     sourceOrder.value = false
-    playlist.value = ''
-    resourceView.value = 'channel'
     showLow.value = false
   },
   { flush: 'sync' },
 )
-watch(playlist, () => applyFilter())
-useResourceAuthors(
+useResourceGroups(
   resourceItems,
   resourceBatch,
   computed(() => searchPending.value || showingAiResults.value),
   added => {
-    authorVideoCount.value += added
+    addedVideoCount.value += added
     applyFilter(true)
   },
 )
@@ -616,8 +595,7 @@ watch([() => torrentFilter.sortField.value, () => torrentFilter.sortType.value],
 function applyFilter(append: boolean = false) {
   if (isSubtitleSearch.value) return
 
-  const selectedList = playlist.value && !showingAiResults.value
-  const torrents = selectedList ? [] : rawDataList.value
+  const torrents = rawDataList.value
   const resources = showingAiResults.value ? [] : resourceItems.value
   if (viewType.value === 'row') {
     filteredRowDataList.value = torrentFilter.filterRowData(torrents, append, resources)
@@ -643,7 +621,6 @@ function handleClearFilter(key: string) {
 
 // 处理清除所有筛选
 function handleClearAllFilters() {
-  playlist.value = ''
   torrentFilter.clearAllFilters()
 }
 
@@ -921,7 +898,7 @@ function setStreamResults(items: SearchResultContext[], append: boolean = false)
     originalDataList.value = [...originalDataList.value, ...torrents]
     if (showingAiResults.value) return
   } else {
-    resourceItems.value = items.filter(isResourceContext)
+    resourceItems.value = uniqueResources(items.filter(isResourceContext))
     resourceBatch.value = activeSearchRequestId
     originalDataList.value = torrents
   }
@@ -1332,10 +1309,10 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
         setSubtitleStreamResults((results || []) as SubtitleInfo[])
       } else {
         setStreamResults((results || []) as SearchResultContext[])
-        // 最近搜索只保存首轮结果和频道补充项，诊断始终是首轮快照。
-        if (searchDiagnostics.value && resourceItems.value.some(resourceAuthorKey)) {
+        // 最近搜索只保存首轮结果和补查项，诊断始终是首轮快照。
+        if (searchDiagnostics.value && resourceItems.value.some(item => item.resource.media_type === '电视剧')) {
           const retained = searchDiagnostics.value.stage_counts.retained
-          authorVideoCount.value = Math.max(0, rawDataList.value.length + resourceItems.value.length - retained)
+          addedVideoCount.value = Math.max(0, rawDataList.value.length + resourceItems.value.length - retained)
         }
       }
     } else if (silentRefresh) {
@@ -2036,7 +2013,7 @@ useNativePageHeader({
     <SearchDiagnosticsPanel
       v-if="isRefreshed && !progressActive && !loadingNextPage && !isSubtitleSearch && searchDiagnostics"
       :diagnostics="searchDiagnostics"
-      :author-video-count="authorVideoCount"
+      :added-video-count="addedVideoCount"
     />
 
     <VAlert
@@ -2066,12 +2043,9 @@ useNativePageHeader({
       <ResourceDisplayOptions
         v-if="hasResourceItems && !progressActive && !showingAiResults"
         :items="resourceItems"
-        :visible-items="visibleAcrossLists"
         :low-count="lowCount"
-        v-model:view="resourceView"
         v-model:show-low="showLow"
         v-model:source-order="sourceOrder"
-        v-model:playlist="playlist"
       />
       <!-- 筛选栏 -->
       <TorrentFilterBar

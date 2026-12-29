@@ -13,10 +13,10 @@ import api from '@/api'
 import type { ResourceContext } from '@/api/types'
 import { useAuthStore, useUserStore } from '@/stores'
 import { buildUserPermissionContext, hasFeaturePermission, PERMISSION_FEATURE } from '@/utils/permission'
-import { appendAuthorResults, authorRequest, resourceAuthorKey, type ResourceGroup } from '@/utils/resourceGroups'
+import { appendGroupResults, groupRequest, type ResourceGroup } from '@/utils/resourceGroups'
 
 /** 展开状态归属当前搜索，在滚动回收、筛选或切换卡片样式后仍可继续浏览。 */
-interface AuthorControls {
+interface GroupControls {
   expanded: boolean
   toggle: () => void
   available: boolean
@@ -25,10 +25,10 @@ interface AuthorControls {
   status?: 'failed' | 'empty'
   load: () => void
 }
-export const authorControlsKey: InjectionKey<(group: ResourceGroup) => AuthorControls> = Symbol('author-controls')
+export const groupControlsKey: InjectionKey<(group: ResourceGroup) => GroupControls> = Symbol('group-controls')
 
 /** 只允许由用户操作发起查询。重新搜索、权限变化或离开结果页后，过期响应不再合并。 */
-export function useResourceAuthors(
+export function useResourceGroups(
   items: Ref<ResourceContext[]>,
   batch: Ref<number>,
   busy: Ref<boolean>,
@@ -81,22 +81,22 @@ export function useResourceAuthors(
   onBeforeUnmount(reset)
   onDeactivated(cancel)
 
-  async function load(item: ResourceContext) {
-    const body = authorRequest(item)
-    if (!body || !permitted.value || pending.value || busy.value || !items.value.includes(item)) return
-    const key = resourceAuthorKey(item)
+  async function load(group: ResourceGroup) {
+    const request = groupRequest(group)
+    if (!request || !permitted.value || pending.value || busy.value || !items.value.includes(request.anchor)) return
+    const { key } = group
     const controller = new AbortController()
     expanded.value.add(key)
     pending.value = { key, controller }
     statuses.value.delete(key)
     try {
-      const added = await api.post<unknown>('search/resource/author', body, {
+      const added = await api.post<unknown>(request.path, request.body, {
         feedback: 'silent',
         signal: controller.signal,
       })
-      if (controller.signal.aborted || !items.value.includes(item)) return
-      if (!Array.isArray(added)) throw new Error('Invalid author response')
-      const { results, changed } = appendAuthorResults(items.value, item, added)
+      if (controller.signal.aborted || !items.value.includes(request.anchor)) return
+      if (!Array.isArray(added)) throw new Error('Invalid group response')
+      const { results, changed } = appendGroupResults(items.value, request, added)
       if (!changed) statuses.value.set(key, 'empty')
       const count = results.length - items.value.length
       items.value = results
@@ -107,20 +107,18 @@ export function useResourceAuthors(
       if (pending.value?.controller === controller) pending.value = undefined
     }
   }
-  provide(authorControlsKey, ({ key, items: members, playlist }) => {
-    const anchor = playlist ? undefined : members.find(item => authorRequest(item))
+  provide(groupControlsKey, group => {
+    const { key } = group
     return {
       expanded: expanded.value.has(key),
       toggle: () => {
         if (!expanded.value.delete(key)) expanded.value.add(key)
       },
-      available: permitted.value && Boolean(anchor),
+      available: permitted.value && Boolean(groupRequest(group)),
       disabled: busy.value || Boolean(pending.value),
       pending: pending.value?.key === key,
       status: statuses.value.get(key),
-      load: () => {
-        if (anchor) void load(anchor)
-      },
+      load: () => void load(group),
     }
   })
 }

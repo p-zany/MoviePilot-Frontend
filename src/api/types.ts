@@ -1963,6 +1963,8 @@ export interface MetaInfo {
 
 /** 列表归属由资源来源提供，不使用列表拥有者代替视频作者。 */
 export interface ResourcePlaylist {
+  /** 仅该列表仍有未读视频时为真，与发布频道的查询权限相互独立。 */
+  can_expand?: boolean
   id: string
   title: string
   page_url?: string | null

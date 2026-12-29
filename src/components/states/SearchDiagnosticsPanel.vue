@@ -5,7 +5,7 @@ import { computed, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 /** 当前完整页的搜索诊断。 */
-const props = defineProps<{ diagnostics: SearchDiagnostics; authorVideoCount?: number }>()
+const props = defineProps<{ diagnostics: SearchDiagnostics; addedVideoCount?: number }>()
 const { t } = useI18n()
 // 搜索诊断属于辅助信息，首次展示仅保留摘要，详细来源由用户主动展开。
 const expanded = ref(false)
@@ -41,8 +41,8 @@ const warningCodes = new Set([
       <VIcon icon="mdi-filter-check-outline" size="16" class="search-diagnostics__icon" />
       <div class="search-diagnostics__summary">
         <span>{{ t(`resource.diagnostics.${diagnostics.scope}`) }}</span>
-        <span v-if="authorVideoCount" class="search-diagnostics__counts">{{
-          t('resource.online.channelAdded', { count: authorVideoCount, retained: diagnostics.stage_counts.retained })
+        <span v-if="addedVideoCount" class="search-diagnostics__counts">{{
+          t('resource.online.videosAdded', { count: addedVideoCount, retained: diagnostics.stage_counts.retained })
         }}</span>
         <span v-else class="search-diagnostics__counts">{{
           t('resource.diagnostics.counts', diagnostics.stage_counts)
