@@ -19,6 +19,8 @@ const props = defineProps<{
   filterForm: Record<string, string[]>
   // 筛选选项
   filterOptions: Record<string, string[]>
+  /** 显示标签不参与选项匹配，兼容来源同名或改名。 */
+  optionLabel?: (key: string, value: string) => string
   // 仅在线时没有种子的做种数、体积等排序条件。
   onlineOnly?: boolean
   // 排序字段
@@ -83,6 +85,7 @@ function getAllFiltersDialogProps() {
   return {
     filterForm: props.filterForm,
     filterOptions: props.filterOptions,
+    optionLabel: props.optionLabel,
     filterTitles: props.filterTitles,
   }
 }
@@ -93,6 +96,7 @@ function getSingleFilterDialogProps() {
     filterForm: props.filterForm,
     filterKey: currentFilter.value,
     filterOptions: props.filterOptions,
+    optionLabel: props.optionLabel,
     filterTitle: currentFilterTitle.value,
   }
 }
@@ -464,7 +468,7 @@ useNativePageHeader({
                       class="ma-1 filter-chip"
                       size="small"
                     >
-                      {{ option }}
+                      {{ optionLabel?.(key, option) ?? option }}
                     </VChip>
                   </VChipGroup>
                 </VCardText>
@@ -505,7 +509,7 @@ useNativePageHeader({
                 @click:close="removeFilter(key as string, value)"
               >
                 <VIcon size="small" :icon="getFilterIcon(key as string)" class="me-1"></VIcon>
-                <strong>{{ filterTitles[key as string] }}:</strong> {{ value }}
+                <strong>{{ filterTitles[key as string] }}:</strong> {{ optionLabel?.(key, value) ?? value }}
               </VChip>
             </template>
           </div>

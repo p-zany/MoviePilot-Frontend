@@ -126,14 +126,18 @@ describe('TorrentFilterBar', () => {
       props: {
         ...defaultProps,
         onlineOnly: true,
-        filterForm: { site: [] },
+        filterForm: { site: ['online:video'] },
         filterTitles: { site: '站点' },
-        filterOptions: { site: ['YouTube'] },
+        filterOptions: { site: ['online:video'] },
+        optionLabel: (_key: string, value: string) => (value === 'online:video' ? '影院' : value),
       },
       global: { stubs: componentStubs },
     })
     expect(result.container.querySelectorAll('.sort-btn')).toHaveLength(0)
-    expect(screen.getByText('YouTube')).toBeInTheDocument()
+    expect(screen.getAllByText('影院')).toHaveLength(2)
+    expect(screen.queryByText(/online:video/)).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: '移除筛选' }))
+    expect(result.emitted().removeFilter).toEqual([['site', 'online:video']])
     expect(result.container.querySelector('.filter-btn-mobile')).toHaveTextContent('站点')
     await result.rerender({ onlineOnly: false })
     expect(result.container.querySelectorAll('.sort-btn')).toHaveLength(2)

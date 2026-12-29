@@ -1,4 +1,5 @@
-import type { ResourceContext } from '@/api/types'
+import userEvent from '@testing-library/user-event'
+import type { MediaInfo, ResourceContext } from '@/api/types'
 import OnlineResourceCard from '@/components/cards/OnlineResourceCard.vue'
 import ResourceResults from '@/components/cards/ResourceResults.vue'
 import { useUserStore } from '@/stores'
@@ -20,7 +21,10 @@ function version(id: string, downloadable = true): ResourceContext {
     resource: {
       type_id: 'youtube.video',
       source_id: 'youtube',
+      source_name: 'YouTube',
       resource_id: id,
+      page_url: 'https://video.example/watch?v=' + id,
+      thumbnail_url: 'https://img.example/thumb/' + id + '.jpg',
       media_type: '电影',
       media_source: 'themoviedb',
       media_id: '1396',
@@ -72,6 +76,80 @@ async function confirm() {
 }
 
 describe('在线视频版本选择', () => {
+  it.each(['card', 'row'])('%s 由来源声明原视频和缩略图，打开链接与键盘取消均不提交', async viewType => {
+    const submitted = vi.fn()
+    server.use(
+      http.post(endpoint, () => {
+        submitted()
+        return apiJson(delivered)
+      }),
+    )
+    const example = version('clip-1')
+    example.media_info = { title: '镜子' } as MediaInfo
+    Object.assign(example.resource, { source_id: 'cinema', source_name: '原版影院', resolution: '1080p' })
+    const { rerender } = await renderResults()
+    await rerender({ viewType, items: [example] })
+    const article = screen.getByRole('article')
+    const card = within(article)
+    for (const text of ['原版影院', '镜子', '镜子 (1975)', '1080p']) expect(card.getByText(text)).toBeVisible()
+    const link = card.getByRole('link', { name: '查看原视频' })
+    expect(link).toHaveAttribute('href', example.resource.page_url)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(link.closest('button')).toBeNull()
+    const bubbled = vi.fn()
+    article.addEventListener('click', bubbled)
+    await fireEvent.click(link)
+    expect(bubbled).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const image = card.getByAltText('')
+    expect(image).toHaveAttribute('src', example.resource.thumbnail_url)
+    expect(image).toHaveAttribute('referrerpolicy', 'no-referrer')
+    await fireEvent.error(image)
+    expect(card.queryByAltText('')).toBeNull()
+    const body = card.getByRole('button', { name: /入库.*镜子/ })
+    expect(body.querySelector('button')).toBeNull()
+    body.focus()
+    await userEvent.setup().keyboard(viewType === 'card' ? '{Enter}' : ' ')
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText('资源 ID clip-1')).toBeVisible()
+    await fireEvent.click(dialog.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
+    expect(submitted).not.toHaveBeenCalled()
+  })
+
+  it('缺失或不可信的地址不出现在资源中，仍可点击主体入库', async () => {
+    const legacy = version('first')
+    delete legacy.resource.source_name
+    delete legacy.resource.page_url
+    delete legacy.resource.thumbnail_url
+    const invalid = version('second')
+    invalid.resource.page_url = 'javascript:alert(1)'
+    invalid.resource.thumbnail_url = 'https://user@img.example/1'
+    const { rerender } = await renderResults()
+    await rerender({ items: [legacy, invalid] })
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.queryByAltText('')).toBeNull()
+    expect(screen.getByText('youtube')).toBeVisible()
+    const submitted = vi.fn()
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        submitted(await request.json())
+        return apiJson(delivered)
+      }),
+    )
+    await fireEvent.click(screen.getAllByText('镜子 (1975)')[1])
+    expect(submitted).not.toHaveBeenCalled()
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText('资源 ID second')).toBeVisible()
+    const confirmButton = dialog.getByRole('button', { name: '确认入库' })
+    await userEvent.setup().dblClick(confirmButton)
+    expect(await screen.findByText('已入库')).toBeVisible()
+    expect(submitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resource_id: 'second' }))
+    await fireEvent.click(screen.getAllByText('镜子 (1975)')[1])
+    expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull()
+  })
+
   it('在卡片和确认框标明特别篇，仅提交所选单集身份', async () => {
     const submitted = vi.fn()
     server.use(
@@ -115,12 +193,13 @@ describe('在线视频版本选择', () => {
     const articles = screen.getAllByRole('article')
     expect(articles).toHaveLength(2)
     const second = within(articles[1])
-    for (const text of ['在线', 'YouTube', 'Mosfilm', '1:46:07', '镜子 (1975)', '版本 NrMINC5xjMs']) {
+    for (const text of ['在线', 'YouTube', 'Mosfilm', '1:46:07', '镜子 (1975)']) {
       expect(second.getByText(text)).toBeVisible()
     }
+    expect(second.queryByText(/NrMINC5xjMs/)).toBeNull()
     expect(second.getByTitle('已认证频道')).toBeInTheDocument()
     const dialog = await choose()
-    expect(dialog.getByText('版本 NrMINC5xjMs')).toBeVisible()
+    expect(dialog.getByText('资源 ID NrMINC5xjMs')).toBeVisible()
     expect(dialog.getByText(/TMDb 1396/)).toBeVisible()
     expect(dialog.queryByText(/下载器|STRM|MoviePilot/)).not.toBeInTheDocument()
     await fireEvent.click(dialog.getByRole('button', { name: '取消' }))
@@ -146,14 +225,21 @@ describe('在线视频版本选择', () => {
   it('普通用户和未配置来源都不能提交，搜索进行中和账号变更会关闭确认', async () => {
     const { rerender } = await renderResults(false)
     expect(screen.getAllByText('仅管理员可入库')).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: '入库' })).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+    await fireEvent.click(screen.getAllByText('镜子 (1975)')[0])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getAllByRole('link')).toHaveLength(2)
     useUserStore().superUser = true
     await rerender({ items: [version('Mbj0ZTqVgOg', false), items[1]] })
     expect(screen.getByText('此来源暂不支持入库')).toBeVisible()
+    await fireEvent.click(screen.getAllByText('镜子 (1975)')[0])
+    expect(screen.queryByRole('dialog')).toBeNull()
     await choose()
     await rerender({ busy: true })
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
     expect(screen.getByRole('button', { name: '入库' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /入库.*镜子/ })).toBeDisabled()
+    expect(screen.getAllByRole('link')).toHaveLength(2)
     await rerender({ busy: false })
     await choose()
     useUserStore().userID = 811
@@ -178,6 +264,7 @@ describe('在线视频版本选择', () => {
     await waitFor(() => expect(submitted).toHaveBeenCalledOnce())
     const buttons = screen.getAllByRole('button', { name: '入库' })
     expect(buttons[0]).toBeDisabled()
+    for (const body of screen.getAllByRole('button', { name: /入库.*镜子/ })) expect(body).toBeDisabled()
     await fireEvent.click(buttons[0])
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
     await rerender({ items: [items[0]] })

@@ -9,6 +9,8 @@ const props = withDefaults(
     filterForm: Record<string, string[]>
     filterKey: string
     filterOptions: Record<string, string[]>
+    /** 与筛选栏共用展示名称，提交时仍返回原始值。 */
+    optionLabel?: (key: string, value: string) => string
     filterTitle: string
     modelValue?: boolean
   }>(),
@@ -90,7 +92,7 @@ function updateFilter(values: string[]) {
             class="ma-1 filter-chip"
             size="small"
           >
-            {{ option }}
+            {{ props.optionLabel?.(props.filterKey, option) ?? option }}
           </VChip>
         </VChipGroup>
       </VCardText>

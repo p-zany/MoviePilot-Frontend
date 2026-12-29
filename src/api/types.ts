@@ -1967,6 +1967,10 @@ export interface SearchResource {
   source_id: string
   resource_id: string
   title: string
+  /** 来源声明的展示信息。缺省时显示来源标识，不从资源编号推断链接。 */
+  source_name?: string | null
+  page_url?: string | null
+  thumbnail_url?: string | null
   duration_seconds?: number | null
   resolution?: string | null
   attributes?: Record<string, unknown>

@@ -44,6 +44,32 @@ export interface FilterState {
   sortType: 'asc' | 'desc'
 }
 
+// 在线来源使用独立的值域，站点名恰好以此前缀开头时转义，保留其余种子的历史筛选值。
+const sourcePrefix = 'online:'
+function siteValue(name?: string) {
+  return name?.startsWith(sourcePrefix) ? sourcePrefix + name : name
+}
+
+/** 用稳定标识区分在线来源。按完整结果判断重名，切换类型、季集等条件不改变提示。 */
+function sourceLabels(items: Context[], online: ResourceContext[]) {
+  const names = new Map<string, string>()
+  for (const item of online) {
+    if (isResourceContext(item)) names.set(item.resource.source_id, resourceSourceName(item.resource))
+  }
+  const labels = new Map<string, string>()
+  if (!names.size) return labels
+  const seen = new Set(items.map(item => item?.torrent_info?.site_name))
+  const repeated = new Set<string>()
+  for (const name of names.values()) {
+    if (seen.has(name)) repeated.add(name)
+    seen.add(name)
+  }
+  for (const [id, name] of names) {
+    labels.set(sourcePrefix + id, repeated.has(name) ? name + '（' + id + '）' : name)
+  }
+  return labels
+}
+
 /** 统一管理列表和卡片视图的级联筛选、分组、排序及状态恢复。 */
 export function useTorrentFilter() {
   const { t } = useI18n()
@@ -113,10 +139,18 @@ export function useTorrentFilter() {
   const torrentLabel = t('resource.online.torrent')
   const onlineLabel = t('resource.online.title')
 
+  const siteLabels = shallowRef(new Map<string, string>())
+
+  /** 桌面、移动和已选标签仅在显示时转换站点值。 */
+  function optionLabel(key: string, value: string) {
+    if (key !== 'site' || !value.startsWith(sourcePrefix)) return value
+    return siteLabels.value.get(value) ?? value.slice(sourcePrefix.length)
+  }
+
   // 各筛选维度对应的资源字段读取器，选项收集与结果筛选共用同一来源
   const filterValueGetters: Record<string, (data: Context) => string | string[] | undefined> = {
     resourceType: () => torrentLabel,
-    site: data => data.torrent_info?.site_name,
+    site: data => siteValue(data.torrent_info?.site_name),
     season: data => data.meta_info?.season_episode,
     releaseGroup: data => data.meta_info?.resource_team,
     videoCode: data => data.meta_info?.video_encode,
@@ -130,7 +164,7 @@ export function useTorrentFilter() {
   const onlineGetters: Record<string, (data: ResourceContext) => string | null | undefined> = {
     resourceType: () => onlineLabel,
     season: data => resourceEpisode(data.resource),
-    site: data => resourceSourceName(data.resource),
+    site: data => sourcePrefix + data.resource.source_id,
     resolution: data => data.resource.resolution,
   }
   const filterKeys = Object.keys(filterValueGetters)
@@ -230,6 +264,7 @@ export function useTorrentFilter() {
    * 已选值始终可见、可取消，不会因其他维度收窄而静默丢失。
    */
   function collectOptions(items: Context[], online: ResourceContext[]) {
+    siteLabels.value = sourceLabels(items, online)
     const versions: ResourceContext[] = []
     const collected: Record<string, Set<string>> = {}
     for (const key of filterKeys) {
@@ -554,6 +589,7 @@ export function useTorrentFilter() {
     totalFilteredCount,
     // 标题映射
     filterTitles,
+    optionLabel,
     sortTitles,
     // 计算属性
     getFilterCount,

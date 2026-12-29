@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VCard } from 'vuetify/components'
 import type { ResourceContext } from '@/api/types'
@@ -13,6 +13,8 @@ const lookup = inject(resourceCardKey)
 const state = computed(() => lookup?.(resourceVersionKey(props.item)))
 const version = computed(() => state.value?.version)
 const title = computed(() => props.item.media_info?.title || version.value?.mediaTitle || version.value?.title)
+const action = computed(() => (state.value?.outcome === 'failed' ? t('common.retry') : t('resource.online.download')))
+const failedImage = ref<string>()
 </script>
 
 <template>
@@ -20,62 +22,80 @@ const title = computed(() => props.item.media_info?.title || version.value?.medi
     <component
       :is="viewType === 'card' ? VCard : 'div'"
       class="version h-full"
-      :class="viewType === 'card' ? 'version--card' : 'version--row pl-3 pl-md-4'"
+      :class="viewType === 'card' ? 'version--card' : 'version--row'"
     >
-      <VAvatar v-if="viewType === 'row'" size="32" class="mr-3 mb-1 align-self-center" :title="version.source">
-        <VIcon v-if="version.source === 'YouTube'" icon="mdi-youtube" size="var(--mp-icon-lg)" />
-        <span v-else class="text-caption font-weight-semibold">{{ version.source.slice(0, 1) }}</span>
-      </VAvatar>
-      <div class="version__details py-3" :class="viewType === 'card' ? 'px-5' : 'pr-3 pr-md-4'">
-        <div class="d-flex align-center flex-wrap gap-2 mb-2">
-          <h3 class="text-h6 font-weight-semibold">{{ title }}</h3>
+      <component
+        :is="state.canSubmit ? 'button' : 'div'"
+        class="version__body"
+        :type="state.canSubmit ? 'button' : undefined"
+        :aria-haspopup="state.canSubmit ? 'dialog' : undefined"
+        :disabled="state.canSubmit && state.disabled"
+        @click="state.openConfirmation"
+      >
+        <span v-if="state.canSubmit" class="d-sr-only">{{ action }}</span>
+        <span class="version__heading">
+          <span class="text-h6 font-weight-semibold">{{ title }}</span>
           <span v-if="version.episode" class="num text-mp-body font-weight-semibold">{{ version.episode }}</span>
           <VChip color="info" size="x-small" variant="tonal" class="rounded-sm">
             {{ t('resource.online.title') }}
           </VChip>
-        </div>
-        <div class="version__meta">
-          <span class="d-flex align-center gap-1 font-weight-semibold text-foreground">
-            <VIcon
-              v-if="viewType === 'card' && version.source === 'YouTube'"
-              icon="mdi-youtube"
-              size="var(--mp-icon-md)"
-            />
-            {{ version.source }}
+        </span>
+        <img
+          v-if="version.thumbnailUrl && version.thumbnailUrl !== failedImage"
+          :key="version.thumbnailUrl"
+          :src="version.thumbnailUrl"
+          class="version__thumbnail"
+          loading="lazy"
+          referrerpolicy="no-referrer"
+          alt=""
+          @error="failedImage = version.thumbnailUrl"
+        />
+        <span class="version__details">
+          <span v-if="version.title !== title" class="text-subtitle-2 text-high-emphasis font-weight-medium">
+            {{ version.title }}
           </span>
-          <span v-if="version.channel">
-            {{ version.channel }}
-            <VIcon
-              v-if="version.verified"
-              icon="mdi-check-decagram-outline"
-              size="var(--mp-icon-sm)"
-              role="img"
-              :aria-label="t('resource.online.verified')"
-              :title="t('resource.online.verified')"
-            />
+          <span class="version__meta">
+            <span class="font-weight-semibold text-foreground">{{ version.source }}</span>
+            <span v-if="version.channel">
+              {{ version.channel }}
+              <VIcon
+                v-if="version.verified"
+                icon="mdi-check-decagram-outline"
+                size="var(--mp-icon-sm)"
+                role="img"
+                :aria-label="t('resource.online.verified')"
+                :title="t('resource.online.verified')"
+              />
+            </span>
+            <span v-if="version.duration" class="d-flex align-center gap-1 num">
+              <VIcon icon="mdi-clock-outline" size="var(--mp-icon-xs)" />
+              {{ version.duration }}
+            </span>
+            <span v-if="version.resolution">{{ version.resolution }}</span>
           </span>
-          <span v-if="version.duration" class="d-flex align-center gap-1 num">
-            <VIcon icon="mdi-clock-outline" size="var(--mp-icon-xs)" />
-            {{ version.duration }}
-          </span>
-        </div>
-        <div v-if="version.title !== title" class="text-subtitle-2 text-high-emphasis font-weight-medium mt-1">
-          {{ version.title }}
-        </div>
-        <div class="text-mp-caption text-muted-foreground num mt-1">
-          {{ t('resource.online.version', { id: version.id }) }}
-        </div>
-        <div v-if="state.outcome === 'failed' || state.outcome === 'denied'" class="version__error mt-1" role="alert">
+        </span>
+        <span v-if="state.outcome === 'failed' || state.outcome === 'denied'" class="version__error" role="alert">
           {{ state.outcome === 'denied' ? t('resource.online.denied') : t('resource.online.failed') }}
-        </div>
-      </div>
+        </span>
+      </component>
       <VCardActions class="version__action pa-2" aria-live="polite">
+        <a
+          v-if="version.pageUrl"
+          :href="version.pageUrl"
+          class="version__link"
+          target="_blank"
+          rel="noopener noreferrer"
+          @click.stop
+        >
+          {{ t('resource.online.viewOriginal') }}
+          <VIcon icon="mdi-open-in-new" size="var(--mp-icon-sm)" />
+        </a>
         <span v-if="!version.selection">{{ t('resource.online.unavailable') }}</span>
-        <span v-else-if="!state.canSubmit">{{ t('resource.online.adminOnly') }}</span>
         <span v-else-if="state.outcome === 'success'" class="version__complete">
           <VIcon icon="mdi-check-circle-outline" size="var(--mp-icon-sm)" />
           {{ t('resource.online.success') }}
         </span>
+        <span v-else-if="!state.canSubmit">{{ t('resource.online.adminOnly') }}</span>
         <VBtn
           v-else
           color="primary"
@@ -87,7 +107,7 @@ const title = computed(() => props.item.media_info?.title || version.value?.medi
           :prepend-icon="state.outcome === 'failed' ? 'mdi-refresh' : 'mdi-playlist-plus'"
           @click="state.openConfirmation"
         >
-          {{ state.outcome === 'failed' ? t('common.retry') : t('resource.online.download') }}
+          {{ action }}
           <template #loader>
             <VProgressCircular indeterminate width="2" size="small" :aria-label="t('resource.online.pending')" />
           </template>
@@ -105,19 +125,61 @@ const title = computed(() => props.item.media_info?.title || version.value?.medi
 .version {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
   overflow-wrap: anywhere;
 }
 
-.version--row {
+.version__body {
+  display: grid;
+  align-content: start;
+  align-items: center;
+  padding: 0.875rem 1rem;
+  color: inherit;
+  column-gap: 0.75rem;
   grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0.5rem;
+  text-align: start;
 }
 
-.version--row .version__action {
-  grid-column: 2;
+button.version__body:enabled:hover,
+button.version__body:focus-visible {
+  background-color: rgba(var(--v-theme-primary), 0.05);
+}
+
+button.version__body:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: -2px;
+}
+
+.version__heading,
+.version__error {
+  grid-column: 1 / -1;
+}
+
+.version__heading,
+.version__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+
+.version__thumbnail {
+  border-radius: 0.5rem;
+  aspect-ratio: 16 / 9;
+  inline-size: clamp(5.5rem, 30cqi, 8.25rem);
+  object-fit: cover;
 }
 
 .version__details {
+  display: grid;
+  gap: 0.25rem;
+  grid-column: 1 / -1;
   min-inline-size: 0;
+}
+
+.version__thumbnail + .version__details {
+  grid-column: 2;
 }
 
 .version__meta,
@@ -127,27 +189,31 @@ const title = computed(() => props.item.media_info?.title || version.value?.medi
   font-size: var(--mp-text-subbody);
 }
 
-.version__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.75rem;
-}
-
 .version__action {
+  flex-wrap: wrap;
   align-self: end;
   justify-content: flex-end;
+  gap: 0.5rem 1rem;
 }
 
+.version__link,
 .version__action > span {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  min-block-size: 1.875rem;
+  min-block-size: 2rem;
 }
 
-.version--card {
-  grid-template-rows: 1fr auto;
+.version__link {
+  padding-inline: 0.5rem;
+  color: var(--mp-primary-fg);
+  font-weight: 500;
+  margin-inline-end: auto;
+}
+
+.version__link:hover,
+.version__link:focus-visible {
+  text-decoration: underline;
 }
 
 .version--card .version__action {
@@ -163,27 +229,36 @@ const title = computed(() => props.item.media_info?.title || version.value?.medi
 }
 
 @media (width < 600px) {
-  .version--row .version__action {
-    grid-column: 1 / -1;
-  }
-
   .version__action {
     justify-content: center;
+    padding-inline-end: 3.5rem !important;
   }
 
-  .version__action .v-btn {
-    min-inline-size: 7rem;
+  .version__link {
+    margin-inline-end: 0;
   }
 }
 
-@container (min-width: 36rem) {
+@container (min-width: 40rem) {
   .version--row {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto;
+  }
+
+  .version--row .version__body {
+    align-content: center;
+    row-gap: 0.25rem;
+  }
+
+  .version--row .version__thumbnail {
+    grid-area: 1 / 1 / 3;
+  }
+
+  .version--row .version__body:has(.version__thumbnail) .version__heading {
+    grid-column: 2;
   }
 
   .version--row .version__action {
-    grid-column: 3;
     align-self: center;
     max-inline-size: 16rem;
   }

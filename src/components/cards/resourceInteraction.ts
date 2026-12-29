@@ -1,6 +1,7 @@
 import type { InjectionKey } from 'vue'
 import type { ResourceContext } from '@/api/types'
 import {
+  resourceDisplayUrl,
   resourceDownloadSelection,
   resourceDuration,
   resourceEpisode,
@@ -15,6 +16,9 @@ export function describeVersion(context: ResourceContext) {
   return {
     key: resourceVersionKey(context),
     source: resourceSourceName(resource),
+    pageUrl: resourceDisplayUrl(resource.page_url),
+    thumbnailUrl: resourceDisplayUrl(resource.thumbnail_url),
+    resolution: resource.resolution,
     channel: typeof channel === 'string' ? channel : '',
     verified: resource.attributes?.verified === true,
     duration: resourceDuration(resource.duration_seconds),

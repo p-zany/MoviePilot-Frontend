@@ -53,9 +53,9 @@ function createTorrent(overrides: TorrentOverrides = {}): Context {
   } as Context
 }
 
-function createVideo(id: string, source = 'youtube'): ResourceContext {
+function createVideo(id: string, source = 'youtube', name?: string): ResourceContext {
   return {
-    resource: { type_id: 'demo.video', source_id: source, resource_id: id, title: '同一标题' },
+    resource: { type_id: 'demo.video', source_id: source, source_name: name, resource_id: id, title: '同一标题' },
   }
 }
 
@@ -94,12 +94,12 @@ describe('useTorrentFilter', () => {
       expect(filter.totalFilteredCount.value).toBe(4)
       expect(filter.getFilteredIndices()).toEqual([0, 1])
       expect(filter.filterOptions.resourceType).toEqual(['resource.online.torrent', 'resource.online.title'])
-      expect(filter.filterOptions.site).toEqual(['A', 'B', 'YouTube'])
+      expect(filter.filterOptions.site).toEqual(['A', 'B', 'online:youtube'])
 
       filter.filterForm.resourceType = ['resource.online.title']
       const saved = filter.getFilterState()
       expect(results()).toEqual(videos)
-      expect(filter.filterOptions.site).toEqual(['YouTube'])
+      expect(filter.filterOptions.site).toEqual(['online:youtube'])
       expect(filter.filterOptions.freeState).toEqual([])
       expect(filter.filterOptions.edition).toEqual([])
       expect(filter.totalFilteredCount.value).toBe(2)
@@ -109,7 +109,7 @@ describe('useTorrentFilter', () => {
 
       filter.selectAll('resourceType')
       expect(results()).toEqual([first, videos[1], second])
-      filter.filterForm.site = ['B', 'YouTube']
+      filter.filterForm.site = ['B', 'online:youtube']
       expect(results()).toEqual([second, videos[1]])
       expect(filter.getFilteredIndices()).toEqual([1])
       filter.filterForm.freeState = ['FREE']
@@ -129,15 +129,36 @@ describe('useTorrentFilter', () => {
     },
   )
 
+  it('按稳定来源标识筛选，站点与在线来源同名、来源改名或恰好含前缀均不串选', () => {
+    const filter = useTorrentFilter()
+    const torrent = createTorrent({ site: '影院' })
+    const prefixed = createTorrent({ site: 'online:first' })
+    const videos = [createVideo('one', 'first', '影院'), createVideo('two', 'second', '影院')]
+    const results = () => filter.mergeResults(filter.filterRowData([torrent, prefixed], false, videos))
+    expect(results()).toHaveLength(4)
+    const labels = () => filter.filterOptions.site.map(value => filter.optionLabel('site', value))
+    expect(labels()).toEqual(['影院', 'online:first', '影院（first）', '影院（second）'])
+    const [, site, first, second] = filter.filterOptions.site
+    filter.filterForm.site = [site]
+    expect(results()).toEqual([prefixed])
+    filter.filterForm.site = [second]
+    expect(results()).toEqual([videos[1]])
+    filter.filterForm.site = [first]
+    videos[0].resource.source_name = '新名称'
+    expect(results()).toEqual([videos[0]])
+    expect(labels()).toEqual(['影院', 'online:first', '新名称', '影院（second）'])
+    expect(filter.optionLabel('season', first)).toBe(first)
+  })
+
   it('filters online-only results by site, appends pages after visible groups and keeps PT-only indices', () => {
     const filter = useTorrentFilter()
     const videos = [createVideo('first'), createVideo('first', 'other')]
     const first = createTorrent()
     const same = createTorrent({ site: 'other' })
     const more = createTorrent({ name: 'another title' })
-    filter.filterForm.site = ['other']
+    filter.filterForm.site = ['online:other']
     expect(filter.mergeResults(filter.filterCardData([], false, videos))).toEqual([videos[1]])
-    expect(filter.filterOptions.site).toEqual(['YouTube', 'other'])
+    expect(filter.filterOptions.site).toEqual(['online:youtube', 'online:other'])
     expect(filter.filterOptions.resourceType).toEqual([])
     expect(filter.getFilteredIndices()).toEqual([])
 
@@ -159,7 +180,7 @@ describe('useTorrentFilter', () => {
     const filter = useTorrentFilter()
     const first = createTorrent({ site: 'A', size: 1 })
     const last = createTorrent({ site: 'Z', size: 2 })
-    const video = createVideo('first')
+    const video = createVideo('first', 'zz-last', 'Cinema')
     const results = () => filter.mergeResults(filter.filterRowData([last, first], false, [video]))
 
     filter.sortField.value = 'site'

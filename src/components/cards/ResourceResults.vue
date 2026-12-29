@@ -29,12 +29,17 @@ const selected = computed(() => (selectedKey.value ? versions.value.get(selected
 const pending = shallowRef<{ key: string; controller: AbortController }>()
 const outcomes = ref(new Map<string, ResourceOutcome>())
 
+// 主体和操作按钮共享同一权限判断，已入库的版本不能再次确认。
+function canImport(key: string) {
+  return canSubmit.value && outcomes.value.get(key) !== 'success' && Boolean(versions.value.get(key)?.selection)
+}
+
 provide(resourceCardKey, key => {
   const version = versions.value.get(key)
   if (!version) return
   return {
     version,
-    canSubmit: canSubmit.value,
+    canSubmit: canImport(key),
     disabled: props.busy || Boolean(pending.value),
     pending: pending.value?.key === key,
     outcome: outcomes.value.get(key),
@@ -74,15 +79,14 @@ onBeforeUnmount(resetInteraction)
 onDeactivated(resetInteraction)
 
 function openConfirmation(key: string) {
-  if (canSubmit.value && !props.busy && !pending.value) selectedKey.value = key
+  if (canImport(key) && !props.busy && !pending.value) selectedKey.value = key
 }
 
 async function submit() {
   const version = selected.value
   selectedKey.value = undefined
-  if (!version?.selection || !canSubmit.value || props.busy || pending.value) return
+  if (!version?.selection || !canImport(version.key) || props.busy || pending.value) return
   const { key, selection } = version
-  if (outcomes.value.get(key) === 'success') return
 
   const controller = new AbortController()
   pending.value = { key, controller }
@@ -138,7 +142,7 @@ async function submit() {
         <div class="text-muted-foreground mt-1">
           {{ [selected.source, selected.channel, selected.duration].filter(Boolean).join(' · ') }}
         </div>
-        <div class="num text-muted-foreground">{{ t('resource.online.version', { id: selected.id }) }}</div>
+        <div class="num text-muted-foreground">{{ t('resource.online.resourceId', { id: selected.id }) }}</div>
         <div class="mt-4 font-weight-medium num">
           <span v-if="selected.mediaTitle">{{ selected.mediaTitle }} · </span>
           <span v-if="selected.episode">{{ selected.episode }} · </span>TMDb {{ selected.selection.media_id }}

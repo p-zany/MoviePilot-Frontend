@@ -1967,6 +1967,7 @@ useNativePageHeader({
         :online-only="!hasFilteredTorrents"
         :filter-form="torrentFilter.filterForm"
         :filter-options="torrentFilter.filterOptions"
+        :option-label="torrentFilter.optionLabel"
         :sort-field="torrentFilter.sortField.value"
         :sort-type="torrentFilter.sortType.value"
         :total-filtered-count="displayResourceCount"

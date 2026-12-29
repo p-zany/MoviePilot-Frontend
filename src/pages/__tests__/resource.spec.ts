@@ -155,14 +155,16 @@ const movieRoute = {
   query: { media_source: 'themoviedb', media_id: '1396', type: '电影', title: '镜子', result_type: 'torrent' },
 }
 
-function video(id: string): ResourceContext {
+function video(id: string, title = '镜子修复版'): ResourceContext {
   return {
     torrent_info: null,
     resource: {
       source_id: 'youtube',
       type_id: 'youtube.video',
       resource_id: id,
-      title: '镜子',
+      source_name: '示例影院',
+      page_url: 'https://cinema.example/watch?v=' + id,
+      title,
       media_source: 'themoviedb',
       media_type: '电影',
       media_id: '1396',
@@ -616,14 +618,16 @@ describe('resource page search flow', () => {
   it('restores online-only results in the main grid with a single count and no AI request', async () => {
     mocks.apiGet.mockResolvedValueOnce({
       success: true,
-      data: { params: movieRoute.query, results: [video('Mbj0ZTqVgOg'), video('NrMINC5xjMs')] },
+      data: { params: movieRoute.query, results: [video('Mbj0ZTqVgOg', '镜子原版'), video('NrMINC5xjMs')] },
     })
     await renderResource({ path: '/resource' }, true)
     const grid = await screen.findByTestId('result-grid')
     const rows = within(grid).getAllByRole('article')
     expect(rows).toHaveLength(2)
-    expect(rows[0]).toHaveTextContent('Mbj0ZTqVgOg')
-    expect(rows[1]).toHaveTextContent('NrMINC5xjMs')
+    expect(rows[0]).toHaveTextContent('镜子原版')
+    expect(rows[0]).toHaveTextContent('示例影院')
+    expect(within(rows[0]).getByRole('link')).toHaveAttribute('href', 'https://cinema.example/watch?v=Mbj0ZTqVgOg')
+    expect(rows[1]).toHaveTextContent('镜子修复版')
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-online-only', 'true')
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
     expect(screen.queryByTestId('resource-empty-state')).not.toBeInTheDocument()
@@ -638,18 +642,18 @@ describe('resource page search flow', () => {
     expect(url.pathname).toBe('/api/v1/search/media/1396/stream')
     expect(url.searchParams.get('mtype')).toBe('电影')
     expect(url.searchParams.has('sites')).toBe(false)
-    const first = video('Mbj0ZTqVgOg')
-    source.message({ type: 'append', items: [video('preview')] })
+    const first = video('Mbj0ZTqVgOg', '镜子原版')
+    source.message({ type: 'append', items: [video('preview', '预览视频')] })
     const batch = { replace_batch: true, batch_count: 2, total_items: 3 }
     source.message({ ...batch, type: 'replace', batch_index: 0, items: [first] })
     await nextTick()
-    expect(screen.queryByText(/Mbj0ZTqVgOg/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/镜子原版/)).not.toBeInTheDocument()
     source.message({ ...batch, type: 'append', batch_index: 1, items: [createTorrent(), video('NrMINC5xjMs')] })
     const grid = await screen.findByTestId('result-grid')
     const buttons = within(grid).getAllByRole('button', { name: '入库' })
     expect(buttons).toHaveLength(2)
     expect(buttons[1]).toBeDisabled()
-    expect(screen.queryByText(/preview/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/预览视频/)).not.toBeInTheDocument()
     source.message({ type: 'done' })
     source.fail()
     await waitFor(() => expect(buttons[1]).toBeEnabled())
@@ -668,14 +672,14 @@ describe('resource page search flow', () => {
     const rows = grid.getAllByRole('article')
     expect(rows).toHaveLength(3)
     expect(rows[0]).toHaveTextContent('种子甲')
-    expect(rows[1]).toHaveTextContent('NrMINC5xjMs')
+    expect(rows[1]).toHaveTextContent('镜子修复版')
     expect(rows[2]).toHaveTextContent('种子乙')
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
     expect(await screen.findByRole('button', { name: /智能推荐/ })).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: '筛选在线' }))
     expect(grid.getAllByRole('article')).toHaveLength(1)
-    expect(grid.getByText(/NrMINC5xjMs/)).toBeVisible()
+    expect(grid.getByText(/镜子修复版/)).toBeVisible()
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-online-only', 'true')
     expect(screen.queryByRole('button', { name: /智能推荐/ })).not.toBeInTheDocument()
@@ -683,7 +687,7 @@ describe('resource page search flow', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: '筛选种子' }))
     expect(grid.getAllByTestId(view === 'card' ? 'torrent-card' : 'torrent-row')).toHaveLength(2)
-    expect(grid.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    expect(grid.queryByText(/镜子修复版/)).not.toBeInTheDocument()
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '2')
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-online-only', 'false')
     expect(screen.getByRole('button', { name: /智能推荐/ })).toBeInTheDocument()
@@ -706,14 +710,19 @@ describe('resource page search flow', () => {
     expect(screen.queryByTestId('result-grid')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '清除筛选' })).toBeVisible()
     await fireEvent.click(screen.getAllByRole('button', { name: '继续加载' })[0])
-    finishPage(await latestEventSource(2), [createTorrent({ title: '续页' }), video('unexpected')], 1, false)
+    finishPage(
+      await latestEventSource(2),
+      [createTorrent({ title: '续页' }), video('unexpected', '意外视频')],
+      1,
+      false,
+    )
     expect(await screen.findByText('续页')).toBeInTheDocument()
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
-    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/镜子修复版/)).not.toBeInTheDocument()
     await fireEvent.click(screen.getByRole('button', { name: '重置条件' }))
     expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
-    expect(screen.queryByText(/unexpected/)).not.toBeInTheDocument()
-    expect(screen.getByText(/NrMINC5xjMs/)).toBeVisible()
+    expect(screen.queryByText(/意外视频/)).not.toBeInTheDocument()
+    expect(screen.getByText(/镜子修复版/)).toBeVisible()
     expect(screen.getByText('已入库')).toBeVisible()
     expect(mocks.apiPost).toHaveBeenCalledOnce()
   })
@@ -722,14 +731,14 @@ describe('resource page search flow', () => {
     mocks.apiGet.mockResolvedValueOnce({ data: [video('NrMINC5xjMs')], success: true })
     await renderResource(movieRoute)
     ;(await latestEventSource()).fail()
-    expect(await screen.findByText(/NrMINC5xjMs/)).toBeVisible()
+    expect(await screen.findByText(/镜子修复版/)).toBeVisible()
     await mocks.keepAliveRefresh()
     expect(mocks.apiGet).toHaveBeenCalledOnce()
     const restoreNow = advancePastSilentRefreshWindow()
     mocks.apiGet.mockResolvedValueOnce({ data: [], success: true })
     await mocks.keepAliveRefresh()
     restoreNow()
-    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/镜子修复版/)).not.toBeInTheDocument()
     expect(screen.getByTestId('resource-empty-state')).toBeVisible()
   })
 
@@ -2185,13 +2194,13 @@ describe('resource page search flow', () => {
       expect(initialRequest?.[1]).toEqual({ filtered_indices: [0, 1] })
     })
     await waitFor(() => expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-sites', ''))
-    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/镜子修复版/)).not.toBeInTheDocument()
     expect(screen.getByTestId('torrent-card')).toHaveTextContent('同组一')
 
     await fireEvent.click(screen.getAllByRole('button', { name: /智能推荐/ })[0])
     await waitFor(() => expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-sites', 'Site A'))
-    expect(screen.queryByText(/NrMINC5xjMs/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/镜子修复版/)).not.toBeInTheDocument()
     await fireEvent.click(screen.getByRole('button', { name: '重置条件' }))
-    expect(screen.getByText(/NrMINC5xjMs/)).toBeVisible()
+    expect(screen.getByText(/镜子修复版/)).toBeVisible()
   })
 })

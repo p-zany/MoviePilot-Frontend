@@ -4,9 +4,51 @@ function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
 
-/** 卡片和站点筛选共用宿主返回的来源标识，忽略插件自定义展示字段。 */
-export function resourceSourceName({ source_id }: SearchResource): string {
-  return source_id === 'youtube' ? 'YouTube' : source_id
+/** 展示名称只读宿主返回的注册信息，兼容没有展示字段的旧搜索结果。 */
+export function resourceSourceName({ source_id, source_name }: SearchResource): string {
+  if (!nonempty(source_name) || source_name.trim() !== source_name || [...source_name].length > 128) return source_id
+  return /[:=]/.test(source_name) || [...source_name].some(char => char < ' ' || char.charCodeAt(0) === 127)
+    ? source_id
+    : source_name
+}
+
+// 对齐宿主公开链接的路径和查询参数约定，不将播放器、下载入口或票据当作展示地址。
+const privateSegment =
+  /^(?:\.{1,2}|play|playback|videoplayback|stream|download|strm|token|ticket|passkey|signature|sig|secret|auth|authorization|cookie|password|api[_-]?key|access[_-]?token|credential|.*\.(?:strm|m3u8?|mpd|mp4|mkv|webm|ts|torrent))$/i
+const displayParam = /^(id|v|video_id|item_id|clip_id|w|h|width|height)=[a-z0-9._~-]+$/
+
+function validDisplayQuery(query: string) {
+  const seen = new Set<string>()
+  for (const pair of query.toLowerCase().split('&')) {
+    const key = displayParam.exec(pair)?.[1]
+    if (!key || seen.has(key)) return false
+    seen.add(key)
+  }
+  return true
+}
+
+/** 先检查原文，再交给浏览器解析，避免凭据、反斜杠、控制字符及特殊 IP 写法被自动纠正。 */
+export function resourceDisplayUrl(value: unknown): string | undefined {
+  if (!nonempty(value) || value.length > 2048) return
+  const match = /^https:\/\/([a-z0-9.-]+)(?::443)?(\/[a-z0-9._~/-]*)?(?:\?([a-z0-9._~=&-]+))?$/i.exec(value)
+  if (!match) return
+  const [, host, path = '', query] = match
+  if (
+    host.length > 253 ||
+    !/\.[a-z]{2,63}$/i.test(host) ||
+    host.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)) ||
+    /\.(?:localhost|local|localdomain|internal|lan|home|arpa)$/i.test(host) ||
+    path.includes('//') ||
+    path.split('/').some(segment => privateSegment.test(segment)) ||
+    (query && !validDisplayQuery(query))
+  )
+    return
+  try {
+    const url = new URL(value)
+    if (url.hostname === host.toLowerCase()) return url.href
+  } catch {
+    return
+  }
 }
 
 /** 种子也可能携带 resource，必须先核对种子字段与内置类型。 */

@@ -1,6 +1,7 @@
 import type { ResourceContext } from '@/api/types'
 import {
   isResourceContext,
+  resourceDisplayUrl,
   resourceDownloadSelection,
   resourceDuration,
   resourceSourceName,
@@ -31,9 +32,64 @@ const candidate: ResourceContext = {
 
 describe('扩展资源身份和操作', () => {
   it('使用注册来源显示品牌或来源标识，忽略扩展属性中的同名字段', () => {
-    const resource = { ...candidate.resource, attributes: { source_id: 'untrusted' } }
-    expect(resourceSourceName({ ...resource, source_id: 'youtube' })).toBe('YouTube')
+    const resource = { ...candidate.resource, attributes: { source_name: 'untrusted' } }
+    expect(resourceSourceName({ ...resource, source_name: '示范站' })).toBe('示范站')
+    expect(resourceSourceName({ ...resource, source_name: '  ' })).toBe('example')
+    expect(resourceSourceName({ ...resource, source_id: 'youtube' })).toBe('youtube')
+    for (const name of [' 站名', '站名\n', 'https://example.org', 'a=b', 'x'.repeat(129)]) {
+      expect(resourceSourceName({ ...resource, source_name: name })).toBe('example')
+    }
     expect(resourceSourceName(resource)).toBe('example')
+  })
+
+  it('只接受无凭据的公开 HTTPS 定位地址，拒绝浏览器会规范化的危险输入', () => {
+    for (const url of ['https://video.example/watch?v=clip-1', 'https://img.example/ab/thumb.jpg?w=320&h=180']) {
+      expect(resourceDisplayUrl(url)).toBe(url)
+    }
+    for (const url of [
+      null,
+      1,
+      '',
+      '/local',
+      '//video.example/',
+      'javascript:alert(1)',
+      'data:text/plain,abc',
+      'http://video.example/',
+      'https:/video.example/',
+      'https:///video.example/',
+      'https://host/',
+      'https://user:pass@video.example/',
+      'https://@video.example/',
+      'https://video.example\\@other.example/',
+      'https://video.example/\n',
+      'https://video.example:8000/',
+      'https://video.example/#token',
+      'https://video.example/%2e%2e/page',
+      'https://video.example/../page',
+      'https://video.example//page',
+      'https://video.example/v.m3u8',
+      'https://video.example/stream/id',
+      'https://video.example/secret/id',
+      'https://video.example/access_token/id',
+      'https://video.example/strm/id',
+      'https://video.example/API-Key/id',
+      'https://video.example/?id=1&ID=2',
+      'https://video.example/?id=1&&w=2',
+      'https://video.example/?id=1&',
+      'https://video.example/?v=clip&token=abc',
+      'https://video.example/?next=https://other.example/',
+      'https://localhost/',
+      'https://host.local/',
+      'https://host.localdomain/',
+      'https://host.home/',
+      'https://host.arpa/',
+      'https://127.0.0.1/',
+      'https://[::1]/',
+      'https://0x7f000001/',
+      'https://0177.1/',
+      'https://video.example/' + 'x'.repeat(2048),
+    ])
+      expect(resourceDisplayUrl(url)).toBeUndefined()
   })
 
   it('只分流无种子信息的有效扩展资源，内置 BT 资源仍按种子处理', () => {
@@ -56,6 +112,16 @@ describe('扩展资源身份和操作', () => {
   it('只复制搜索结果的六项身份，版本、媒体及注册批次不同不能复用下载状态', () => {
     expect(resourceDownloadSelection(candidate)).toStrictEqual(identity)
     const key = resourceVersionKey(candidate)
+    const withDisplay = {
+      resource: {
+        ...candidate.resource,
+        source_name: '站名',
+        page_url: 'https://video.example/',
+        thumbnail_url: 'https://img.example/1',
+      },
+    }
+    expect(resourceVersionKey(withDisplay)).toBe(key)
+    expect(resourceDownloadSelection(withDisplay)).toStrictEqual(identity)
     for (const field of ['type_id', 'source_id', 'resource_id', 'media_id', 'registration_id']) {
       expect(resourceVersionKey({ resource: { ...candidate.resource, [field]: 'different' } })).not.toBe(key)
     }
