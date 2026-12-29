@@ -10,6 +10,16 @@ import {
   uniqueResources,
 } from '@/utils/resourceGroups'
 
+const standard = { id: 'standard', title: '标准版', label: '版本', expand_label: '查找更多版本', can_batch: true }
+const edition = {
+  id: 'edition',
+  title: '同名版本',
+  label: '语言',
+  page_url: 'https://video.example/edition?id=A',
+  scope_id: 'speaking-de',
+  can_batch: true,
+}
+const more = { ...edition, expand_label: '查看后续' }
 function video(id: string, patch: Partial<SearchResource> = {}): ResourceContext {
   return {
     resource: {
@@ -23,34 +33,29 @@ function video(id: string, patch: Partial<SearchResource> = {}): ResourceContext
       episodes: [1],
       title: '标题 ' + id,
       registration_id: 'batch',
-      author_id: 'author',
-      author_name: '同名发布者',
-      can_expand: true,
+      byline: '同名发布者',
+      groups: [standard],
       can_download: true,
       match_level: 'possible',
       ...patch,
     },
   }
 }
-const playlist = { id: 'A', title: '同名列表', page_url: 'https://video.example/playlist?list=A' }
-
-const more = { ...playlist, can_expand: true }
-
 function groupsFor(entries: ResourceContext[]) {
   return [...groupResources(entries, false, false).groups.values()]
 }
 
-describe('播放列表优先与频道聚合', () => {
-  it('按来源、稳定发布者、媒体和季分组，电影与缺失频道的条目不折叠', () => {
+describe('来源声明的分组', () => {
+  it('按来源、稳定组号、媒体和季分组，电影与缺失分组的条目不折叠', () => {
     const entries = [
       video('1'),
       video('2'),
-      video('3', { author_id: 'other' }),
+      video('3', { groups: [{ ...standard, id: 'other' }] }),
       video('4', { source_id: 'second' }),
       video('5', { season: 1 }),
       video('6', { media_id: '1397' }),
-      video('7', { author_id: null }),
-      video('8', { author_id: null }),
+      video('7', { groups: [] }),
+      video('8', { groups: [] }),
       video('9', { media_type: '电影' }),
       video('10', { media_type: '电影' }),
     ]
@@ -99,14 +104,14 @@ describe('播放列表优先与频道聚合', () => {
     })
   })
 
-  it('区分同名的跨来源、跨剧和跨季播放列表，同一视频可分别作为不同列表的封面', () => {
-    const lists = [playlist, playlist, { ...playlist, id: 'B' }]
+  it('区分同名的跨来源、跨剧和跨季分组，同一视频可以同时作为两个组的封面', () => {
+    const lists = [edition, edition, { ...edition, id: 'B' }]
     const entries = [
-      video('first', { playlists: lists }),
-      video('second', { author_id: 'other', playlists: [playlist] }),
-      video('third', { source_id: 'second', playlists: [playlist] }),
-      video('fourth', { season: 2, playlists: [playlist] }),
-      video('fifth', { media_id: '1397', playlists: [playlist] }),
+      video('first', { groups: lists }),
+      video('second', { byline: '异名', groups: [edition] }),
+      video('third', { source_id: 'second', groups: [edition] }),
+      video('fourth', { season: 2, groups: [edition] }),
+      video('fifth', { media_id: '1397', groups: [edition] }),
       video('unlisted'),
     ]
     const { heads, groups } = groupResources(entries, false, false)
@@ -116,109 +121,114 @@ describe('播放列表优先与频道聚合', () => {
     expect(groups.get(heads[0])?.items).toEqual(entries.slice(0, 2))
     expect(groups.get(heads[1])?.items).toEqual([entries[0]])
     expect(groups.get(heads[5])?.items).toEqual([entries[5]])
-    expect(groups.get(heads[5])?.playlist).toBeUndefined()
+    expect(groups.get(heads[5])?.info).toEqual(expect.objectContaining(standard))
   })
 
-  it('先按视频身份合并不同收录关系，保留发布者与入库目标，同名和缺失编号不推断收录', () => {
-    const first = video('one', { playlists: [playlist] })
-    const second = video('one', { author_id: 'different', episodes: [5], playlists: [{ ...playlist, id: 'B' }] })
-    const channel = video('two', { playlists: [{ ...playlist, id: ' ' }] })
-    const isolated = video('three', { author_id: null, playlists: [{ ...playlist, id: '' }] })
-    const merged = uniqueResources([first, second, first, channel, isolated])
+  it('同一视频追加收录但不改写版本，组名与署名相同也不会触发自动聚合', () => {
+    const first = video('one', { groups: [edition] })
+    const second = video('one', { byline: '另一署名', episodes: [5], groups: [{ ...edition, id: 'B' }] })
+    const standalone = video('two', { groups: [{ ...edition, id: '' }] })
+    const hidden = video('three', { groups: [{ ...more, visible: false, can_subscribe: true }] })
+    const merged = uniqueResources([first, second, first, standalone, hidden])
     expect(merged).toHaveLength(3)
-    expect(merged[0].resource).toMatchObject({ author_id: 'author', episodes: [1] })
+    expect(merged[0].resource).toMatchObject({ byline: '同名发布者', episodes: [1] })
     const { heads, groups } = groupResources(merged, false, false)
     expect(heads).toHaveLength(4)
+    expect(groups.size).toBe(2)
     expect(groups.get(heads[0])?.items).toEqual([merged[0]])
     expect(groups.get(heads[1])?.items).toEqual([merged[0]])
-    expect(groups.get(heads[2])?.items).toEqual([channel])
-    expect(heads[3]).toBe(isolated)
-    expect(first.resource.playlists).toEqual([playlist])
+    expect(heads[2]).toBe(standalone)
+    expect(heads[3]).toBe(hidden)
+    expect(first.resource.groups).toEqual([edition])
   })
 
-  it('列表外链使用白名单校验，列表和频道不能相互借用权限', () => {
-    const badLink = { ...playlist, page_url: 'https://video.example/playlist?list=A&token=B' }
+  it('分组外链使用白名单校验，不能借用其他组的补查权限', () => {
+    const badLink = { ...edition, page_url: 'https://video.example/edition?id=A&token=B' }
     const groups = groupsFor([
-      video('1', { playlists: [badLink] }),
-      video('2', { playlists: [more], source_id: 'other', can_expand: false, author_id: null }),
-      video('3', { can_expand: false }),
-      video('4', { registration_id: undefined, playlists: [more] }),
+      video('1', { groups: [badLink] }),
+      video('2', { groups: [more], source_id: 'other' }),
+      video('3', { groups: [{ ...standard, expand_label: ' ' }] }),
+      video('4', { registration_id: undefined, groups: [more] }),
     ])
-    expect(groups[0].playlist?.url).toBeUndefined()
-    expect(groups[1].playlist?.url).toBe(playlist.page_url)
+    expect(groups[0].info.page_url).toBeUndefined()
+    expect(groups[1].info.page_url).toBe(edition.page_url)
     expect(groups.map(group => groupRequest(group)?.path)).toEqual([
       undefined,
-      'search/resource/playlist',
+      'search/resource/group',
       undefined,
       undefined,
     ])
   })
 
-  it('频道补查只补充同注册批次、同作者和同季的收录，不重开已读列表或改变已有视频', () => {
+  it('补查可将旧组隐藏而保留原始入库目标，重新分组只使用宿主返回的完整成员关系', () => {
     const anchor = video('old', { episodes: [], episode_choices: [3], match_warning: '原标题未知' })
-    const listed = video('listed', { playlists: [playlist] })
+    const listed = video('listed', { groups: [edition] })
     const entries = [anchor, listed]
     const request = groupRequest(groupsFor(entries)[0])!
-    const update = video('old', {
-      playlists: [more, { ...more, id: 'B' }],
-      episodes: [10],
-      title: '新标题',
-      can_download: false,
+    const groups = [{ ...standard, visible: false }, edition, { ...more, id: 'B' }]
+    const update = video('old', { groups, episodes: [10], title: '新标题', can_download: false })
+    const { results, changed } = appendGroupResults(entries, request, {
+      items: [
+        update,
+        update,
+        video('unregistered', { registration_id: 'expired' }),
+        video('other', { groups: [edition] }),
+        video('wrongType', { type_id: 'other' }),
+        video('season', { season: 1 }),
+        null,
+      ],
+      has_more: false,
     })
-    const { results, changed } = appendGroupResults(entries, request, [
-      update,
-      update,
-      video('unregistered', { registration_id: 'expired' }),
-      video('other', { author_id: 'other' }),
-      video('wrongType', { type_id: 'other' }),
-      video('season', { season: 1 }),
-      null,
-    ])
     expect(changed).toBe(true)
     expect(results).toHaveLength(2)
-    expect(results[0].resource).toEqual({
-      ...anchor.resource,
-      can_expand: false,
-      playlists: [
-        { ...more, can_expand: false },
-        { ...more, id: 'B' },
-      ],
-    })
-    expect(anchor.resource.playlists).toBeUndefined()
-    expect(groupsFor(results).map(group => groupRequest(group)?.path)).toEqual([undefined, 'search/resource/playlist'])
-    expect(appendGroupResults(entries, request, [anchor]).changed).toBe(false)
+    expect(results[0].resource).toEqual({ ...anchor.resource, groups })
+    expect(anchor.resource.groups).toEqual([standard])
+    expect(groupsFor(results).map(group => groupRequest(group)?.path)).toEqual([undefined, 'search/resource/group'])
+    expect(appendGroupResults(entries, request, { items: [anchor], has_more: false }).changed).toBe(false)
   })
 
-  it('仅接受目标列表内的同季视频，补读时跨频道合并并按本次结果统一更新该列表状态', () => {
-    const anchor = video('first', { playlists: [more, { ...more, id: 'B' }] })
-    const old = video('other', { author_id: 'channel2', can_download: false })
+  it('补查只接受同一来源、类型、剧季和注册中的目标组，空页也按 has_more 更新', () => {
+    const anchor = video('first', { groups: [more, { ...more, id: 'B' }] })
+    const old = video('other', { can_download: false })
     const entries = [anchor, old]
     const request = groupRequest(groupsFor(entries)[0])!
     const outside = [
       video('none'),
-      video('different', { playlists: [{ ...more, id: 'C' }] }),
-      video('expired', { playlists: [more], registration_id: 'old' }),
-      video('otherShow', { playlists: [more], media_id: 'another' }),
-      video('otherSource', { playlists: [more], source_id: 'other' }),
+      video('different', { groups: [{ ...more, id: 'C' }] }),
+      video('expired', { groups: [more], registration_id: 'old' }),
+      video('otherShow', { groups: [more], media_id: 'another' }),
+      video('otherSource', { groups: [more], source_id: 'other' }),
     ]
-    expect(() => appendGroupResults(entries, request, outside)).toThrow()
-    const { results } = appendGroupResults(entries, request, [
-      ...outside,
-      video('other', { playlists: [playlist], episodes: [8], match_warning: '误改' }),
-      video('second', { playlists: [more] }),
-    ])
+    for (const invalid of [
+      [],
+      null,
+      { items: outside, has_more: false },
+      { items: [] },
+      { items: [], has_more: 'false' },
+    ]) {
+      expect(() => appendGroupResults(entries, request, invalid)).toThrow()
+    }
+    const { results } = appendGroupResults(entries, request, {
+      items: [
+        ...outside,
+        video('other', { groups: [edition], episodes: [8], match_warning: '误改' }),
+        video('second', { groups: [more] }),
+      ],
+      has_more: true,
+    })
     expect(results).toHaveLength(3)
-    expect(results[1].resource).toEqual({ ...old.resource, playlists: [more] })
+    expect(results[1].resource).toEqual({ ...old.resource, groups: [more] })
     const [first, second] = groupsFor(results)
     expect(first.items).toHaveLength(3)
     expect(second.items).toHaveLength(1)
-    const closed = appendGroupResults(results, groupRequest(first)!, [])
+    const pending = appendGroupResults(results, groupRequest(first)!, { items: [], has_more: true })
+    expect(groupRequest(groupsFor(pending.results)[0])?.body.group_id).toBe('edition')
+    const closed = appendGroupResults(pending.results, groupRequest(first)!, { items: [], has_more: false })
     expect(closed.changed).toBe(false)
     expect(groupsFor(closed.results).map(group => groupRequest(group)?.body)).toEqual([
       undefined,
-      expect.objectContaining({ playlist_id: 'B' }),
+      expect.objectContaining({ group_id: 'B' }),
     ])
-    expect(closed.results.every(item => item.resource.can_expand)).toBe(true)
   })
 })
 
@@ -227,8 +237,8 @@ describe('整季选择与指定来源', () => {
     return video(id, { season_episode_numbers: [8, 1, 3], ...patch })
   }
 
-  it('仅展示授权的真实集号，不从标题、顺序和总数推算，跨频道可见当前季的回执', () => {
-    const done = episode('done', { author_id: 'other', episodes: [3] })
+  it('仅展示授权的真实集号，不从标题、顺序和总数推算，跨组可见当前季的回执', () => {
+    const done = episode('done', { groups: [{ ...standard, id: 'other' }], episodes: [3] })
     const available = episode('version', { season_episode_numbers: [1, 3, 8] })
     const manual = episode('manual', { episodes: [], episode_choices: [1, 8, 9], match_warning: '未标注集号' })
     const items = [
@@ -274,24 +284,37 @@ describe('整季选择与指定来源', () => {
       { season_episode_numbers: Array.from({ length: 1001 }, (_, i) => i + 1) },
       { registration_id: '' },
     ]) {
-      expect(batchNumbers({ key: 'same', items: [episode('first'), episode('invalid', patch)] })).toEqual([])
+      const group = groupsFor([episode('invalid', patch), episode('first')])[0]
+      expect(batchNumbers(group)).toEqual([])
     }
   })
 
-  it('指定来源使用当前可授权的锚点，已读完列表仍可订阅，频道补查不授予订阅权限', () => {
+  it('每个操作从本组选择获准成员，隐藏或未声明持久范围不可绑定或管理', () => {
     const entries = [
-      episode('readable', { playlists: [more], can_subscribe: false }),
-      episode('subscribable', { playlists: [playlist], can_subscribe: true, can_expand: false }),
-      episode('channel'),
+      episode('readable', { groups: [more] }),
+      episode('subscribable', { groups: [{ ...edition, can_subscribe: true }] }),
+      episode('noScope', { groups: [{ ...standard, can_subscribe: true }] }),
     ]
-    const [list, channel] = groupsFor(entries)
-    expect(groupRequest(list)?.anchor).toBe(entries[0])
-    expect(groupRequest(list, 'subscribe')).toMatchObject({
+    const [group, other] = groupsFor(entries)
+    expect(groupRequest(group)?.anchor).toBe(entries[0])
+    expect(groupRequest(group, 'subscribe')).toMatchObject({
       path: 'subscribe/resource/group',
       anchor: entries[1],
-      body: { resource_id: 'subscribable', playlist_id: playlist.id, registration_id: 'batch' },
+      body: { resource_id: 'subscribable', group_id: edition.id, registration_id: 'batch' },
     })
-    expect(groupRequest(channel, 'subscribe')).toBeUndefined()
+    expect(groupRequest(group, 'manage')?.anchor).toBe(entries[0])
+    expect(groupRequest(other, 'subscribe')).toBeUndefined()
+    expect(groupRequest(other, 'manage')).toBeUndefined()
     expect(groupRequest(groupsFor([{ ...entries[1], media_info_is_target: false }])[0], 'subscribe')).toBeUndefined()
+  })
+  it('同一候选跨组的批量许可独立，组内没有许可的候选也不能参与批量', () => {
+    const enabled = { ...edition, can_batch: true }
+    const disabled = { ...standard, can_batch: false }
+    const sample = episode('a', { groups: [enabled, disabled] })
+    const excluded = episode('b', { groups: [{ ...enabled, can_batch: false }], episodes: [3] })
+    const [allowed, denied] = groupsFor([sample, excluded])
+    expect(batchNumbers(allowed)).toEqual([1, 3, 8])
+    expect(planEpisodes(allowed, [sample, excluded], new Map())[1].matched).toEqual([])
+    expect(batchNumbers(denied)).toEqual([])
   })
 })

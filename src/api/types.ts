@@ -1961,13 +1961,19 @@ export interface MetaInfo {
   apply_words: string[]
 }
 
-/** 列表归属由资源来源提供，不使用列表拥有者代替视频作者。 */
-export interface ResourcePlaylist {
-  /** 仅该列表仍有未读视频时为真，与发布频道的查询权限相互独立。 */
-  can_expand?: boolean
+/** 来源声明的分组。id 仅用于本次搜索，scope_id 用于识别已订阅的范围。 */
+export interface ResourceGroup {
   id: string
   title: string
+  label: string
   page_url?: string | null
+  link_label?: string | null
+  /** 仅可见分组且有操作文案时才允许补查。 */
+  expand_label?: string | null
+  visible?: boolean
+  can_batch?: boolean
+  scope_id?: string | null
+  can_subscribe?: boolean
 }
 
 /** 宿主检索的一条资源。同一媒体可有多个来源，每个来源内按资源编号区分版本。 */
@@ -1982,7 +1988,10 @@ export interface SearchResource {
   thumbnail_url?: string | null
   duration_seconds?: number | null
   resolution?: string | null
-  attributes?: Record<string, unknown>
+  /** 署名仅用于展示，不能作为分组或授权依据。 */
+  byline?: string | null
+  byline_verified?: boolean
+  groups?: ResourceGroup[]
   media_source?: MediaDataSource | null
   media_type?: string | null
   media_id?: string | null
@@ -1994,8 +2003,6 @@ export interface SearchResource {
   season_episode_numbers?: number[]
   /** 来源核实已完成交付的集号，不含待确认项。 */
   library_episodes?: number[]
-  /** 仅用于本人整季搜索。宿主会在授权时复查组身份，独立于补查能力。 */
-  can_subscribe?: boolean
   /** 匹配等级与平台原始顺序仅用于排序展示。 */
   match_level?: 'high' | 'possible' | 'low' | null
   source_order?: number | null
@@ -2003,12 +2010,6 @@ export interface SearchResource {
   match_warning?: string | null
   episode_choices?: number[]
   view_only?: boolean
-  /** 频道以来源内稳定 ID 区分。仅注册此能力的来源可在本人当前搜索内继续查询。 */
-  author_id?: string | null
-  author_name?: string | null
-  author_url?: string | null
-  playlists?: ResourcePlaylist[]
-  can_expand?: boolean
   /** 只反映搜索当时的交付能力，下载时宿主仍会验证账号、最近一次搜索与注册批次。 */
   can_download?: boolean
   registration_id?: string

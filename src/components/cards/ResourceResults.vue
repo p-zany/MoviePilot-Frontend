@@ -5,7 +5,7 @@ import DialogCloseBtn from '@/@core/components/DialogCloseBtn.vue'
 import api from '@/api'
 import type { ResourceContext } from '@/api/types'
 import { useAuthStore, useUserStore } from '@/stores'
-import { groupRequest, type ResourceGroup } from '@/utils/resourceGroups'
+import { batchMembers, groupRequest, type ResourceGroupView } from '@/utils/resourceGroups'
 import { resourceVersionKey } from '@/utils/resourceDownload'
 import { batchNumbers, planEpisodes } from '@/utils/resourceEpisodes'
 import ResourceBatchDialog from './ResourceBatchDialog.vue'
@@ -22,7 +22,7 @@ import {
 const props = defineProps<{
   items: ResourceContext[]
   busy: boolean
-  groups?: ReadonlyMap<ResourceContext, ResourceGroup>
+  groups?: ReadonlyMap<ResourceContext, ResourceGroupView>
 }>()
 const { t } = useI18n()
 const user = useUserStore()
@@ -72,11 +72,11 @@ const pending = shallowRef<{ key: string; controller: AbortController }>()
 const outcomes = ref(new Map<string, ResourceOutcome>())
 
 const deliveredEpisodes = new Map<string, number>()
-const groupDialog = shallowRef<{ action: GroupAction; group: ResourceGroup; title: string }>()
+const groupDialog = shallowRef<{ action: GroupAction; group: ResourceGroupView }>()
 const batchRows = computed(() =>
   groupDialog.value?.action === 'batch' ? planEpisodes(groupDialog.value.group, props.items, deliveredEpisodes) : [],
 )
-function bindingRequest(group: ResourceGroup) {
+function bindingRequest(group: ResourceGroupView) {
   return groupRequest(group, 'subscribe') || groupRequest(group, 'manage')
 }
 const binding = computed(() =>
@@ -107,19 +107,20 @@ provide(resourceCardKey, key => {
 })
 
 // 弹窗只使用当前可见分组，重新筛选或补查后需重新核对。
-provide(groupActionKey, (group, title) => {
+provide(groupActionKey, group => {
   if (!canSubmit.value) return
-  const batch = batchNumbers(group).length > 0 && group.items.some(item => isActionable(resourceVersionKey(item)))
+  const batch =
+    batchNumbers(group).length > 0 && batchMembers(group).some(item => isActionable(resourceVersionKey(item)))
   const source = bindingRequest(group)
   return {
     batch,
-    subscribe: source?.anchor.resource.can_subscribe === true,
+    subscribe: source?.info.can_subscribe === true,
     manage: Boolean(source),
     disabled: props.busy || Boolean(pending.value || selectedKey.value || groupDialog.value),
     open(action) {
       if (!canSubmit.value || props.busy || pending.value || selectedKey.value || groupDialog.value) return
       if (!(action === 'batch' ? batch : source) || !props.groups || ![...props.groups.values()].includes(group)) return
-      groupDialog.value = { action, group, title }
+      groupDialog.value = { action, group }
     },
   }
 })
@@ -238,19 +239,14 @@ async function deliver(key: string, number?: number, registration?: string): Pro
   <slot />
   <ResourceBatchDialog
     v-if="groupDialog && batchRows.length"
-    :title="groupDialog.title"
+    :title="groupDialog.group.info.title"
     :group="groupDialog.group"
     :rows="batchRows"
     :versions="versions"
     :submit="submitEpisode"
     @close="groupDialog = undefined"
   />
-  <ResourceBindingDialog
-    v-if="groupDialog && binding"
-    :title="groupDialog.title"
-    :request="binding"
-    @close="groupDialog = undefined"
-  />
+  <ResourceBindingDialog v-if="groupDialog && binding" :request="binding" @close="groupDialog = undefined" />
   <VDialog
     v-if="items.length"
     :model-value="Boolean(selected)"
@@ -271,7 +267,7 @@ async function deliver(key: string, number?: number, registration?: string): Pro
       <VCardText class="version-confirm">
         <div class="text-mp-title font-weight-medium">{{ selected.title }}</div>
         <div class="text-muted-foreground mt-1">
-          {{ [selected.source, selected.channel, selected.duration].filter(Boolean).join(' · ') }}
+          {{ [selected.source, selected.byline, selected.duration].filter(Boolean).join(' · ') }}
         </div>
         <div class="num text-muted-foreground">{{ t('resource.online.resourceId', { id: selected.id }) }}</div>
         <div class="mt-4 font-weight-medium">

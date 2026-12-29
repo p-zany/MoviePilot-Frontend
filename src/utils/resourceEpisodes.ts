@@ -1,6 +1,6 @@
 import type { ResourceContext } from '@/api/types'
 import { resourceDownloadSelection, resourceEpisodeChoices, resourceVersionKey } from './resourceDownload'
-import { resourceScope, type ResourceGroup } from './resourceGroups'
+import { batchMembers, resourceScope, type ResourceGroupView } from './resourceGroups'
 
 /** 一行对应一个真实集号。已识别的版本与需要人工指定的版本分开。 */
 export interface EpisodeRow {
@@ -21,7 +21,8 @@ function validNumbers(numbers?: number[]): numbers is number[] {
 }
 
 /** 只允许手动搜索中的实际集号，不以 season_episode_count 推算范围。 */
-export function batchNumbers({ items }: ResourceGroup) {
+export function batchNumbers(group: ResourceGroupView) {
+  const items = batchMembers(group)
   const numbers = items[0]?.resource.season_episode_numbers
   if (!validNumbers(numbers)) return []
   const scope = resourceScope(items[0].resource)
@@ -47,7 +48,7 @@ export function batchNumbers({ items }: ResourceGroup) {
 }
 
 /** 仅接收组内当前可见、宿主允许入库的版本；缺集可从宿主批准的手动选集范围补齐。 */
-export function planEpisodes(group: ResourceGroup, all: ResourceContext[], delivered: ReadonlyMap<string, number>) {
+export function planEpisodes(group: ResourceGroupView, all: ResourceContext[], delivered: ReadonlyMap<string, number>) {
   const numbers = batchNumbers(group)
   if (!numbers.length) return []
   const scope = resourceScope(group.items[0].resource)
@@ -63,7 +64,7 @@ export function planEpisodes(group: ResourceGroup, all: ResourceContext[], deliv
   const rows = new Map<number, EpisodeRow>()
   for (const episode of numbers)
     rows.set(episode, { episode, inLibrary: library.has(episode), matched: [], manual: [], viewOnly: false })
-  for (const item of group.items) {
+  for (const item of batchMembers(group)) {
     const key = resourceVersionKey(item)
     if (delivered.has(key)) continue
     const selection = resourceDownloadSelection(item)

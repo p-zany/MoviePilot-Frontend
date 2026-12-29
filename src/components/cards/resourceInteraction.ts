@@ -1,6 +1,6 @@
 import type { InjectionKey } from 'vue'
 import type { ResourceContext } from '@/api/types'
-import type { ResourceGroup } from '@/utils/resourceGroups'
+import type { ResourceGroupView } from '@/utils/resourceGroups'
 import {
   resourceDisplayUrl,
   resourceDownloadSelection,
@@ -15,7 +15,6 @@ import {
 /** 仅呈现公开属性，卡片和确认弹窗共用同一份版本信息。 */
 export function describeVersion(context: ResourceContext) {
   const { resource, media_info } = context
-  const channel = resource.author_name || resource.attributes?.channel
   const choices = resourceEpisodeChoices(context)
   const canChoose = choices.length > 0 && Boolean(resourceDownloadSelection(context, choices[0]))
   return {
@@ -24,8 +23,8 @@ export function describeVersion(context: ResourceContext) {
     pageUrl: resourceDisplayUrl(resource.page_url),
     thumbnailUrl: resourceDisplayUrl(resource.thumbnail_url),
     resolution: resource.resolution,
-    channel: typeof channel === 'string' ? channel : '',
-    verified: resource.attributes?.verified === true,
+    byline: typeof resource.byline === 'string' ? resource.byline : '',
+    verified: resource.byline_verified === true,
     duration: resourceDuration(resource.duration_seconds),
     episode: resourceEpisode(resource),
     warning: typeof resource.match_warning === 'string' ? resource.match_warning.trim() : '',
@@ -57,10 +56,7 @@ export const resourceCardKey: InjectionKey<(key: string) => ResourceCardState | 
 /** 整季操作由结果页统一托管，卡片被虚拟网格回收不会重复提交或关闭交付进度。 */
 export type GroupAction = 'batch' | 'subscribe'
 export const groupActionKey: InjectionKey<
-  (
-    group: ResourceGroup,
-    title: string,
-  ) =>
+  (group: ResourceGroupView) =>
     | {
         batch: boolean
         subscribe: boolean

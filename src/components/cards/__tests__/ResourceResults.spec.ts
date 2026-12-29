@@ -32,7 +32,8 @@ function version(id: string, downloadable = true): ResourceContext {
       duration_seconds: 6367,
       can_download: downloadable,
       registration_id: 'batch',
-      attributes: { channel: 'Mosfilm', verified: true },
+      byline: 'Mosfilm',
+      byline_verified: true,
     },
   }
 }
@@ -76,6 +77,22 @@ async function confirm() {
 }
 
 describe('在线视频版本选择', () => {
+  it('只读公开署名与认证标记，忽略来源私有数据', async () => {
+    const sample = version('clip')
+    Object.assign(sample.resource, {
+      byline: undefined,
+      byline_verified: false,
+      attributes: { channel: '私有署名', verified: true },
+    })
+    const { rerender } = await renderResults()
+    await rerender({ items: [sample] })
+    const card = within(screen.getByRole('article'))
+    expect(card.queryByText('私有署名')).toBeNull()
+    expect(card.queryByTitle('已认证')).toBeNull()
+    const dialog = await choose(0)
+    expect(dialog.queryByText(/私有署名/)).toBeNull()
+  })
+
   it.each(['card', 'row'])('%s 由来源声明原视频和缩略图，打开链接与键盘取消均不提交', async viewType => {
     const submitted = vi.fn()
     server.use(
@@ -347,7 +364,7 @@ describe('在线视频版本选择', () => {
       expect(second.getByText(text)).toBeVisible()
     }
     expect(second.queryByText(/NrMINC5xjMs/)).toBeNull()
-    expect(second.getByTitle('已认证频道')).toBeInTheDocument()
+    expect(second.getByTitle('已认证')).toBeInTheDocument()
     const dialog = await choose()
     expect(dialog.getByText('资源 ID NrMINC5xjMs')).toBeVisible()
     expect(dialog.getByText(/TMDb 1396/)).toBeVisible()

@@ -8,25 +8,25 @@ import type { groupRequest } from '@/utils/resourceGroups'
 /** 只在用户打开弹框后查询本人当季的绑定。绑定不写入其他季或全局来源设置。 */
 interface Binding {
   subscription_id?: number
-  kind?: 'author' | 'playlist'
-  group_id?: string
+  scope_id?: string
   title?: string
 }
-const props = defineProps<{ title: string; request: NonNullable<ReturnType<typeof groupRequest>> }>()
+const props = defineProps<{ request: NonNullable<ReturnType<typeof groupRequest>> }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const body = props.request.body
-const kind = 'playlist_id' in body ? 'playlist' : 'author'
-const groupId = 'playlist_id' in body ? body.playlist_id : body.author_id
+const { title, label, scope_id: scopeId } = props.request.info
+const canBind = props.request.info.can_subscribe === true
 const media = props.request.anchor.media_info
-const canBind = props.request.anchor.resource.can_subscribe === true
 const heading = computed(() => t(canBind ? 'resource.binding.title' : 'resource.binding.manage'))
 const binding = ref<Binding>()
 const state = ref<'loading' | 'ready' | 'saving' | 'error' | 'bound' | 'unbound'>('loading')
 const confirmed = ref(false)
-const current = computed(() => binding.value?.kind === kind && binding.value?.group_id === groupId)
+// 跨来源的既有绑定只公开名称，不允许用本来源的同名或同号分组解除。
+const hasBinding = computed(() => Boolean(binding.value?.scope_id || binding.value?.title))
+const current = computed(() => Boolean(scopeId) && binding.value?.scope_id === scopeId)
 const allowed = computed(() => canBind || current.value)
-const action = computed(() => (current.value ? 'unbind' : binding.value?.group_id ? 'switch' : 'bind'))
+const action = computed(() => (current.value ? 'unbind' : hasBinding.value ? 'switch' : 'bind'))
 const controller = new AbortController()
 onBeforeUnmount(() => controller.abort())
 
@@ -50,13 +50,13 @@ async function updateBinding(action: 'inspect' | 'bind' | 'unbind') {
       !info ||
       typeof info !== 'object' ||
       Array.isArray(info) ||
-      (info.group_id &&
-        (!info.kind || !['author', 'playlist'].includes(info.kind) || typeof info.group_id !== 'string'))
+      (info.title != null && (typeof info.title !== 'string' || !info.title.trim())) ||
+      (info.scope_id != null && (typeof info.scope_id !== 'string' || !info.scope_id.trim()))
     ) {
       throw new Error('Invalid group status')
     }
     binding.value = info
-    if ((action === 'bind' && !current.value) || (action === 'unbind' && info.group_id))
+    if ((action === 'bind' && !current.value) || (action === 'unbind' && hasBinding.value))
       throw new Error('Group status was not updated')
     state.value = action === 'inspect' ? 'ready' : action === 'bind' ? 'bound' : 'unbound'
   } catch {
@@ -91,8 +91,8 @@ onMounted(() => void updateBinding('inspect'))
           }}
         </div>
         <div class="text-muted-foreground mt-1">
-          {{ t(kind === 'author' ? 'resource.online.channel' : 'resource.online.playlist') }} · {{ title }}
-          <span v-if="!current && binding?.title === title" class="d-block">{{ groupId }}</span>
+          {{ label }} · {{ title }}
+          <span v-if="!current && binding?.title === title" class="d-block">{{ scopeId }}</span>
         </div>
         <VProgressLinear v-if="state === 'loading'" indeterminate class="my-4" :aria-label="t('common.loading')" />
         <VAlert v-else-if="state === 'error'" type="error" variant="tonal" density="compact" class="mt-4">
@@ -108,9 +108,11 @@ onMounted(() => void updateBinding('inspect'))
           {{ t('resource.binding.' + state) }}
         </VAlert>
         <template v-else>
-          <VAlert v-if="binding?.group_id" type="info" density="compact" variant="tonal" class="mt-4">
-            {{ t('resource.binding.current', { name: binding.title || binding.group_id }) }}
-            <span v-if="!current && title === binding.title" class="d-block">{{ binding.group_id }}</span>
+          <VAlert v-if="binding && hasBinding" type="info" density="compact" variant="tonal" class="mt-4">
+            {{ t('resource.binding.current', { name: binding.title || binding.scope_id }) }}
+            <span v-if="!current && binding.scope_id && title === binding.title" class="d-block">{{
+              binding.scope_id
+            }}</span>
           </VAlert>
           <p v-if="!allowed" class="mt-4 mb-0">{{ t('resource.binding.disabled') }}</p>
           <p v-else class="mt-4 mb-2">

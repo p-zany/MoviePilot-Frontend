@@ -69,8 +69,8 @@ const failedImage = ref<string>()
           </span>
           <span class="version__meta">
             <span class="font-weight-semibold text-foreground">{{ version.source }}</span>
-            <span v-if="version.channel">
-              {{ version.channel }}
+            <span v-if="version.byline">
+              {{ version.byline }}
               <VIcon
                 v-if="version.verified"
                 icon="mdi-check-decagram-outline"

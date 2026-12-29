@@ -26,7 +26,6 @@ const candidate: ResourceContext = {
     registration_id: 'current',
     duration_seconds: 6360,
     can_download: true,
-    attributes: { title: '另一版本', resource_id: 'second', path: '/example' },
   },
 }
 
@@ -122,6 +121,10 @@ describe('扩展资源身份和操作', () => {
       resource: {
         ...candidate.resource,
         source_name: '站名',
+        byline: '署名',
+        byline_verified: true,
+        attributes: { title: '另一版本', resource_id: 'other' },
+        groups: [{ id: 'dubbed', title: '译制版', scope_id: 'zh', label: '语种', can_subscribe: true }],
         page_url: 'https://video.example/',
         thumbnail_url: 'https://img.example/1',
       },

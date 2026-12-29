@@ -4,13 +4,13 @@ import { useI18n } from 'vue-i18n'
 import DialogCloseBtn from '@/@core/components/DialogCloseBtn.vue'
 import { formatResourceEpisode } from '@/utils/resourceDownload'
 import type { EpisodeRow } from '@/utils/resourceEpisodes'
-import type { ResourceGroup } from '@/utils/resourceGroups'
+import type { ResourceGroupView } from '@/utils/resourceGroups'
 import type { describeVersion, ResourceOutcome } from './resourceInteraction'
 
 type Version = ReturnType<typeof describeVersion>
 /** 固定一次打开时的候选与已入库记录。切换搜索或分组后销毁，重新打开再从真实回执生成。 */
 const props = defineProps<{
-  group: ResourceGroup
+  group: ResourceGroupView
   title: string
   rows: EpisodeRow[]
   versions: ReadonlyMap<string, Version>
@@ -261,7 +261,7 @@ async function run(retry?: Row) {
                 <span>
                   {{ version.title }}
                   <span class="d-block text-caption text-muted-foreground">{{
-                    [version.channel, version.duration, version.id].filter(Boolean).join(' · ')
+                    [version.byline, version.duration, version.id].filter(Boolean).join(' · ')
                   }}</span>
                   <span v-if="version.warning" class="episode-warning text-caption">{{ version.warning }}</span>
                   <span

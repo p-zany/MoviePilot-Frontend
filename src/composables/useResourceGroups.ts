@@ -13,19 +13,19 @@ import api from '@/api'
 import type { ResourceContext } from '@/api/types'
 import { useAuthStore, useUserStore } from '@/stores'
 import { buildUserPermissionContext, hasFeaturePermission, PERMISSION_FEATURE } from '@/utils/permission'
-import { appendGroupResults, groupRequest, type ResourceGroup } from '@/utils/resourceGroups'
+import { appendGroupResults, groupRequest, type ResourceGroupView } from '@/utils/resourceGroups'
 
 /** 展开状态归属当前搜索，在滚动回收、筛选或切换卡片样式后仍可继续浏览。 */
 interface GroupControls {
   expanded: boolean
   toggle: () => void
-  available: boolean
+  expandLabel?: string | null
   disabled: boolean
   pending: boolean
   status?: 'failed' | 'empty'
   load: () => void
 }
-export const groupControlsKey: InjectionKey<(group: ResourceGroup) => GroupControls> = Symbol('group-controls')
+export const groupControlsKey: InjectionKey<(group: ResourceGroupView) => GroupControls> = Symbol('group-controls')
 
 /** 只允许由用户操作发起查询。重新搜索、权限变化或离开结果页后，过期响应不再合并。 */
 export function useResourceGroups(
@@ -81,7 +81,7 @@ export function useResourceGroups(
   onBeforeUnmount(reset)
   onDeactivated(cancel)
 
-  async function load(group: ResourceGroup) {
+  async function load(group: ResourceGroupView) {
     const request = groupRequest(group)
     if (!request || !permitted.value || pending.value || busy.value || !items.value.includes(request.anchor)) return
     const { key } = group
@@ -95,9 +95,8 @@ export function useResourceGroups(
         signal: controller.signal,
       })
       if (controller.signal.aborted || !items.value.includes(request.anchor)) return
-      if (!Array.isArray(added)) throw new Error('Invalid group response')
-      const { results, changed } = appendGroupResults(items.value, request, added)
-      if (!changed) statuses.value.set(key, 'empty')
+      const { results, changed, hasMore } = appendGroupResults(items.value, request, added)
+      if (!changed && !hasMore) statuses.value.set(key, 'empty')
       const count = results.length - items.value.length
       items.value = results
       onChange(count)
@@ -114,7 +113,7 @@ export function useResourceGroups(
       toggle: () => {
         if (!expanded.value.delete(key)) expanded.value.add(key)
       },
-      available: permitted.value && Boolean(groupRequest(group)),
+      expandLabel: permitted.value ? groupRequest(group)?.info.expand_label : undefined,
       disabled: busy.value || Boolean(pending.value),
       pending: pending.value?.key === key,
       status: statuses.value.get(key),
