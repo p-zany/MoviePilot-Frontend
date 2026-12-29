@@ -2,7 +2,15 @@ import type { ResourceContext, ResourcePlaylist, SearchResource } from '@/api/ty
 import { isResourceContext, resourceDisplayUrl } from './resourceDownload'
 
 /** 同一来源、注册批次和剧季中的视频共享分组与补查范围。 */
-function scope({ media_source, media_type, media_id, season, source_id, type_id, registration_id }: SearchResource) {
+export function resourceScope({
+  media_source,
+  media_type,
+  media_id,
+  season,
+  source_id,
+  type_id,
+  registration_id,
+}: SearchResource) {
   return JSON.stringify([media_source, media_type, media_id, season, source_id, type_id, registration_id])
 }
 
@@ -19,7 +27,7 @@ function groupKey(resource: SearchResource, kind: 'channel' | 'playlist', id?: s
     season < 0
   )
     return ''
-  return JSON.stringify([scope(resource), kind, id])
+  return JSON.stringify([resourceScope(resource), kind, id])
 }
 
 /** 未经校验的外链不能用于展示或补查，分组只认稳定编号。 */
@@ -48,7 +56,7 @@ export function uniqueResources(items: ResourceContext[]) {
   const byVideo = new Map<string, number>()
   for (const item of items) {
     const { resource } = item
-    const key = resource.media_type === '电视剧' && JSON.stringify([scope(resource), resource.resource_id])
+    const key = resource.media_type === '电视剧' && JSON.stringify([resourceScope(resource), resource.resource_id])
     const index = key ? byVideo.get(key) : undefined
     if (index === undefined) {
       if (key) byVideo.set(key, results.length)
@@ -110,20 +118,34 @@ function orderEpisodes(group: ResourceContext[]) {
   group.sort((a, b) => priority(a) - priority(b) || number(a) - number(b))
 }
 
-/** 只发送当前分组授权的锚点身份。未读列表和频道补查互不借用权限。 */
-export function groupRequest({ items, playlist, key }: ResourceGroup) {
-  const anchor = items.find(({ resource }) => {
-    if (!resource.registration_id) return false
-    if (playlist) return resourcePlaylists(resource).some(list => list.id === playlist.id && list.can_expand === true)
-    return resource.can_expand === true && groupKey(resource, 'channel', resource.author_id) === key
+/** 补查和授权分别查找同组内允许当前操作的锚点。已读完的列表也能作为订阅来源。 */
+export function groupRequest(
+  { items, playlist, key }: ResourceGroup,
+  action: 'expand' | 'subscribe' | 'manage' = 'expand',
+) {
+  const anchor = items.find(({ resource, media_info_is_target }) => {
+    if (!resource.registration_id || media_info_is_target === false) return false
+    if (action !== 'expand' && resource.media_source !== 'themoviedb') return false
+    if (action === 'subscribe' && resource.can_subscribe !== true) return false
+    // 关闭自动交付后，仅保留既有指定来源的查看和解除操作。
+    if (action === 'manage' && !resource.season_episode_numbers?.length) return false
+    if (playlist)
+      return resourcePlaylists(resource).some(
+        list => list.id === playlist.id && (action !== 'expand' || list.can_expand === true),
+      )
+    return (
+      (action !== 'expand' || resource.can_expand === true) && groupKey(resource, 'channel', resource.author_id) === key
+    )
   })
   if (!anchor) return
   const { media_source, media_type, media_id, season, source_id, type_id, resource_id, author_id, registration_id } =
     anchor.resource
   const base = { media_source, media_type, media_id, season, source_id, type_id, resource_id, registration_id }
+  const path =
+    action !== 'expand' ? 'subscribe/resource/group' : playlist ? 'search/resource/playlist' : 'search/resource/author'
   return playlist
-    ? { anchor, path: 'search/resource/playlist', body: { ...base, playlist_id: playlist.id } }
-    : { anchor, path: 'search/resource/author', body: { ...base, author_id } }
+    ? { anchor, path, body: { ...base, playlist_id: playlist.id } }
+    : { anchor, path, body: { ...base, author_id } }
 }
 
 /** 合并同批次同剧季的补查结果。频道只查一次，列表按这次返回的剩余状态继续。 */
@@ -133,9 +155,9 @@ export function appendGroupResults(
   added: unknown[],
 ) {
   const { anchor, body } = request
-  const target = scope(anchor.resource)
+  const target = resourceScope(anchor.resource)
   const listId = 'playlist_id' in body ? body.playlist_id : undefined
-  const matches = ({ resource }: ResourceContext) => scope(resource) === target
+  const matches = ({ resource }: ResourceContext) => resourceScope(resource) === target
   const incoming = added
     .filter(isResourceContext)
     .filter(

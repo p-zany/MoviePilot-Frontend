@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { resourceVersionKey } from '@/utils/resourceDownload'
+import { batchNumbers, planEpisodes } from '@/utils/resourceEpisodes'
 import type { ResourceContext, SearchResource } from '@/api/types'
 import {
   appendGroupResults,
@@ -217,5 +219,79 @@ describe('播放列表优先与频道聚合', () => {
       expect.objectContaining({ playlist_id: 'B' }),
     ])
     expect(closed.results.every(item => item.resource.can_expand)).toBe(true)
+  })
+})
+
+describe('整季选择与指定来源', () => {
+  function episode(id: string, patch: Partial<SearchResource> = {}) {
+    return video(id, { season_episode_numbers: [8, 1, 3], ...patch })
+  }
+
+  it('仅展示授权的真实集号，不从标题、顺序和总数推算，跨频道可见当前季的回执', () => {
+    const done = episode('done', { author_id: 'other', episodes: [3] })
+    const available = episode('version', { season_episode_numbers: [1, 3, 8] })
+    const manual = episode('manual', { episodes: [], episode_choices: [1, 8, 9], match_warning: '未标注集号' })
+    const items = [
+      available,
+      manual,
+      episode('wrong', { episodes: [2] }),
+      episode('preview', { episodes: [8], view_only: true }),
+      episode('other', { episodes: [8], can_download: false }),
+      episode('library', { episodes: [8], library_episodes: [1] }),
+      episode('hidden', { episodes: [], episode_choices: [8], view_only: true, match_warning: '预告' }),
+    ]
+    const [group] = groupsFor(items)
+    const rows = planEpisodes(
+      group,
+      [...items, done, episode('elsewhere', { season: 1, library_episodes: [8] })],
+      new Map([[resourceVersionKey(done), 3]]),
+    )
+    expect(rows).toEqual([
+      {
+        episode: 1,
+        inLibrary: true,
+        matched: [resourceVersionKey(available)],
+        manual: [resourceVersionKey(manual)],
+        viewOnly: false,
+      },
+      { episode: 3, inLibrary: true, matched: [], manual: [], viewOnly: false },
+      {
+        episode: 8,
+        inLibrary: false,
+        matched: [resourceVersionKey(items[5])],
+        manual: [resourceVersionKey(manual)],
+        viewOnly: true,
+      },
+    ])
+  })
+
+  it('集号凭据缺失、冲突或越界时拒绝批量选集', () => {
+    expect(batchNumbers(groupsFor([video('empty', { season_episode_count: 8 })])[0])).toEqual([])
+    for (const patch of [
+      { season_episode_numbers: [8, 8, 1] },
+      { season_episode_numbers: [1, 2, 8] },
+      { season_episode_numbers: [1, 3, 0] },
+      { season_episode_numbers: Array.from({ length: 1001 }, (_, i) => i + 1) },
+      { registration_id: '' },
+    ]) {
+      expect(batchNumbers({ key: 'same', items: [episode('first'), episode('invalid', patch)] })).toEqual([])
+    }
+  })
+
+  it('指定来源使用当前可授权的锚点，已读完列表仍可订阅，频道补查不授予订阅权限', () => {
+    const entries = [
+      episode('readable', { playlists: [more], can_subscribe: false }),
+      episode('subscribable', { playlists: [playlist], can_subscribe: true, can_expand: false }),
+      episode('channel'),
+    ]
+    const [list, channel] = groupsFor(entries)
+    expect(groupRequest(list)?.anchor).toBe(entries[0])
+    expect(groupRequest(list, 'subscribe')).toMatchObject({
+      path: 'subscribe/resource/group',
+      anchor: entries[1],
+      body: { resource_id: 'subscribable', playlist_id: playlist.id, registration_id: 'batch' },
+    })
+    expect(groupRequest(channel, 'subscribe')).toBeUndefined()
+    expect(groupRequest(groupsFor([{ ...entries[1], media_info_is_target: false }])[0], 'subscribe')).toBeUndefined()
   })
 })

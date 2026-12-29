@@ -6,6 +6,7 @@ import type {
   SearchSourcePage,
   SubtitleInfo,
 } from '@/api/types'
+import { ApiRequestError } from '@/api/client'
 import ResourcePage from '@/pages/resource.vue'
 import { useUserStore } from '@/stores'
 import { DEFAULT_PERMISSIONS } from '@/utils/permission'
@@ -795,6 +796,259 @@ describe('resource page search flow', () => {
     expect(screen.getAllByRole('article')[1]).toHaveTextContent('剧集视频 second')
     await fireEvent.click(screen.getByRole('button', { name: '来源顺序' }))
     expect(screen.getAllByRole('article')[1]).toHaveTextContent('剧集视频 first')
+  })
+
+  describe('批量选集与订阅', () => {
+    const batch = { season_episode_numbers: [1, 2, 5, 7], can_expand: false, can_subscribe: true }
+    const receipt = { success: true, data: { download_id: 'resource:' + 'a'.repeat(64) } }
+
+    async function openPanel(name = '批量选集', index = 0) {
+      const trigger = (await screen.findAllByRole('button', { name }))[index]
+      await waitFor(() => expect(trigger).toBeEnabled())
+      await fireEvent.click(trigger)
+      return within(await screen.findByRole('dialog', { name }))
+    }
+
+    it('展示真实集号、缺集和已入库，主动选择同集版本，排除隐藏和只读项，逐集重试并跨组锁定成功集', async () => {
+      mocks.apiPost
+        .mockResolvedValueOnce(receipt)
+        .mockResolvedValueOnce({ success: true, data: {} })
+        .mockResolvedValueOnce(receipt)
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [
+        episodeVideo('one', 1, { ...batch, library_episodes: [7], playlists: [playlist, otherList] }),
+        episodeVideo('other', 1, { ...batch, playlists: [otherList] }),
+        episodeVideo('two', 2, { ...batch, playlists: [playlist] }),
+        episodeVideo('dub', 2, { ...batch, playlists: [playlist] }),
+        episodeVideo('low', 5, { ...batch, playlists: [playlist], match_level: 'low' }),
+        episodeVideo('teaser', 5, { ...batch, playlists: [playlist], view_only: true }),
+      ])
+      const panel = await openPanel()
+      expect(panel.getByText('共 4 集 · 缺 1 集 · 已入库 1 集')).toBeVisible()
+      expect(panel.getByText('仅供查看')).toBeVisible()
+      expect(panel.queryByText('剧集视频 low')).toBeNull()
+      expect(panel.getByRole('checkbox', { name: 'S00 E01' })).toBeChecked()
+      expect(panel.getByRole('checkbox', { name: 'S00 E02' })).toBeDisabled()
+      expect(panel.queryByRole('checkbox', { name: 'S00 E03' })).toBeNull()
+      await fireEvent.click(panel.getByRole('button', { name: '选择版本' }))
+      await fireEvent.click(panel.getByRole('radio', { name: /剧集视频 dub/ }))
+      expect(mocks.apiPost).not.toHaveBeenCalled()
+      await fireEvent.click(panel.getByRole('button', { name: '确认入库（2 集）' }))
+      expect(await panel.findByText('本次已入库 1 集 · 失败 1 集')).toBeVisible()
+      await fireEvent.click(panel.getByRole('button', { name: '重试' }))
+      expect(await panel.findByText('本次已入库 2 集 · 失败 0 集')).toBeVisible()
+      expect(
+        mocks.apiPost.mock.calls.map(([path, { resource_id, episodes }]) => [path, resource_id, episodes]),
+      ).toEqual([
+        ['download/resource', 'one', [1]],
+        ['download/resource', 'dub', [2]],
+        ['download/resource', 'dub', [2]],
+      ])
+      await fireEvent.click(panel.getByText('关闭'))
+      const other = await openPanel('批量选集', 1)
+      expect(other.getByText('共 4 集 · 缺 1 集 · 已入库 3 集')).toBeVisible()
+      expect(other.queryByRole('checkbox', { name: 'S00 E01' })).toBeNull()
+      expect(other.queryByRole('checkbox', { name: 'S00 E02' })).toBeNull()
+    })
+
+    it('低匹配默认不选，未编号视频仅可分给一集，变更映射后必须重新核对', async () => {
+      mocks.apiPost.mockResolvedValue(receipt)
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [
+        episodeVideo('low', 1, { ...batch, match_level: 'low', match_warning: '年份不明' }),
+        episodeVideo('manual', 2, { ...batch, episodes: [], episode_choices: [2, 5], match_warning: '未标明集号' }),
+      ])
+      await fireEvent.click(await screen.findByRole('button', { name: /显示低匹配/ }))
+      const panel = await openPanel()
+      expect(panel.getByRole('checkbox', { name: 'S00 E01' })).not.toBeChecked()
+      await fireEvent.click(panel.getAllByRole('button', { name: '选择版本' })[0])
+      await fireEvent.click(panel.getByRole('radio', { name: /剧集视频 manual/ }))
+      await fireEvent.click(panel.getByRole('button', { name: '选择版本' }))
+      expect(panel.getByRole('radio', { name: /已选为 S00 E02/ })).toBeDisabled()
+      expect(panel.getByRole('button', { name: '确认入库（1 集）' })).toBeDisabled()
+      const checked = panel.getByRole('checkbox', { name: /我已核对/ })
+      await fireEvent.click(checked)
+      await fireEvent.click(panel.getByRole('checkbox', { name: 'S00 E01' }))
+      expect(checked).not.toBeChecked()
+      expect(panel.getByRole('button', { name: '确认入库（2 集）' })).toBeDisabled()
+      await fireEvent.click(checked)
+      await fireEvent.click(panel.getByRole('button', { name: '确认入库（2 集）' }))
+      expect(await panel.findByText('本次已入库 2 集 · 失败 0 集')).toBeVisible()
+      expect(
+        mocks.apiPost.mock.calls.map(([, { resource_id, episodes, confirm_match }]) => [
+          resource_id,
+          episodes,
+          confirm_match,
+        ]),
+      ).toEqual([
+        ['low', [1], true],
+        ['manual', [2], true],
+      ])
+    })
+
+    it.each(['停止', '用户切换', '新的搜索'])('处理 %s 时不重复提交，不再请求下一集', async reason => {
+      let finish!: (data: unknown) => void
+      mocks.apiPost.mockReturnValueOnce(
+        new Promise(resolve => {
+          finish = resolve
+        }),
+      )
+      const rendered = await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [episodeVideo('a', 1, batch), episodeVideo('b', 2, batch)])
+      const panel = await openPanel()
+      const confirm = panel.getByRole('button', { name: '确认入库（2 集）' })
+      await fireEvent.click(confirm)
+      await fireEvent.click(confirm)
+      expect(mocks.apiPost).toHaveBeenCalledOnce()
+      if (reason === '停止') await fireEvent.click(panel.getByRole('button', { name: '停止后续' }))
+      if (reason === '用户切换') useUserStore().userID = 811
+      if (reason === '新的搜索') {
+        await rendered.router.push({ path: '/resource', query: episodeQuery })
+        finishStream(await latestEventSource(2), [episodeVideo('new', 2, batch)])
+      }
+      finish(receipt)
+      await flushAsyncWork()
+      expect(mocks.apiPost).toHaveBeenCalledOnce()
+      if (reason === '停止') {
+        expect(panel.getByText('已停止后续入库')).toBeVisible()
+        expect(panel.getByRole('button', { name: '确认入库（1 集）' })).toBeEnabled()
+      } else {
+        expect(screen.queryByRole('dialog')).toBeNull()
+        expect(screen.queryByRole('button', { name: /批量选集|指定来源订阅/ })).toBeNull()
+      }
+    })
+
+    it.each([401, 403, 409])('提交带注册批次的分集时，授权或结果失效 (%s) 必须停止队列', async status => {
+      mocks.apiPost.mockRejectedValueOnce(Object.assign(new ApiRequestError('secret'), { status }))
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [episodeVideo('a', 1, batch), episodeVideo('b', 2, batch)])
+      const panel = await openPanel()
+      await fireEvent.click(panel.getByRole('button', { name: '确认入库（2 集）' }))
+      expect(await panel.findByText(status === 409 ? /搜索结果已失效/ : /无权入库/)).toBeVisible()
+      expect(panel.getByText('已停止后续入库')).toBeVisible()
+      expect(panel.queryByText(/secret/)).toBeNull()
+      expect(panel.queryByRole('button', { name: /确认入库|重试/ })).toBeNull()
+      expect(mocks.apiPost).toHaveBeenCalledOnce()
+      expect(mocks.apiPost).toHaveBeenCalledWith(
+        'download/resource',
+        expect.objectContaining({ resource_id: 'a', episodes: [1] }),
+        expect.objectContaining({ params: { registration_id: 'batch' } }),
+      )
+    })
+
+    it('关闭自动入库时允许查看和解除匹配来源，不能新建或切换，批量功能仍可用', async () => {
+      const channel = { subscription_id: 1, kind: 'author', group_id: 'publisher', title: '发布者' }
+      const manage = { ...batch, can_subscribe: false }
+      for (const data of [channel, channel, { subscription_id: 1 }])
+        mocks.apiPost.mockResolvedValueOnce({ success: true, data })
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [
+        episodeVideo('a', 1, manage),
+        episodeVideo('b', 2, { ...manage, playlists: [playlist] }),
+      ])
+      const other = await openPanel('管理指定来源', 1)
+      expect(await other.findByText(/请在插件设置中/)).toBeVisible()
+      expect(other.getByText('已指定 发布者')).toBeVisible()
+      expect(other.queryByRole('checkbox')).toBeNull()
+      expect(other.queryByRole('button', { name: /确认订阅|切换来源|解除指定/ })).toBeNull()
+      await fireEvent.click(other.getByText('关闭'))
+      const mine = await openPanel('管理指定来源')
+      await fireEvent.click(await mine.findByRole('checkbox'))
+      await fireEvent.click(mine.getByRole('button', { name: '解除指定' }))
+      expect(await mine.findByText('已解除指定，保留本季订阅。')).toBeVisible()
+      await fireEvent.click(mine.getByText('关闭'))
+      expect(screen.queryByRole('button', { name: '指定来源订阅' })).toBeNull()
+      expect(screen.getAllByRole('button', { name: '批量选集' })[0]).toBeEnabled()
+      expect(mocks.apiPost.mock.calls.map(([, body]) => body.action)).toEqual(['inspect', 'inspect', 'unbind'])
+    })
+
+    it('单集成功已共享给批量选择，清空与再次全选仅作用于剩余可选视频', async () => {
+      mocks.apiPost.mockResolvedValue(receipt)
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [episodeVideo('a', 1, batch), episodeVideo('b', 2, batch)])
+      await fireEvent.click(await screen.findByRole('button', { name: '展开视频' }))
+      const first = screen.getAllByRole('button', { name: '入库' })[0]
+      await waitFor(() => expect(first).toBeEnabled())
+      await fireEvent.click(first)
+      await fireEvent.click(await screen.findByRole('button', { name: '确认入库' }))
+      expect(await screen.findByText('已入库')).toBeVisible()
+      const panel = await openPanel()
+      expect(panel.queryByRole('checkbox', { name: 'S00 E01' })).toBeNull()
+      await fireEvent.click(panel.getByRole('button', { name: '清空选择' }))
+      expect(panel.getByRole('button', { name: '确认入库（0 集）' })).toBeDisabled()
+      await fireEvent.click(panel.getByRole('button', { name: '全选已匹配' }))
+      await fireEvent.click(panel.getByRole('button', { name: '确认入库（1 集）' }))
+      expect(await panel.findByText('本次已入库 1 集 · 失败 0 集')).toBeVisible()
+      expect(mocks.apiPost.mock.calls.map(([, body, config]) => [body.resource_id, config.params])).toEqual([
+        ['a', undefined],
+        ['b', { registration_id: 'batch' }],
+      ])
+    })
+
+    it('订阅只查当前分组，明确确认后创建、切换到列表、解除指定，均不触发入库', async () => {
+      const channel = { subscription_id: 1, kind: 'author', group_id: 'publisher', title: '原频道' }
+      const list = { subscription_id: 1, kind: 'playlist', group_id: playlist.id, title: playlist.title }
+      for (const data of [{}, channel, channel, list, list, { subscription_id: 1 }])
+        mocks.apiPost.mockResolvedValueOnce({ success: true, data })
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [
+        episodeVideo('a', 1, batch),
+        episodeVideo('b', 2, { ...batch, playlists: [playlist] }),
+      ])
+      expect(await screen.findByText('合集甲')).toBeVisible()
+      expect(screen.queryByRole('button', { name: /加载播放列表|在频道内搜索/ })).toBeNull()
+      expect(mocks.apiPost).not.toHaveBeenCalled()
+      for (const [index, label] of ['确认订阅', '切换来源', '解除指定'].entries()) {
+        const panel = await openPanel('指定来源订阅', index === 0 ? 0 : 1)
+        const action = await panel.findByRole('button', { name: label })
+        expect(action).toBeDisabled()
+        if (index === 1) expect(panel.getByText(/已指定.*原频道/)).toBeVisible()
+        if (index === 2) expect(panel.getByText(/解除后保留本季订阅/)).toBeVisible()
+        await fireEvent.click(panel.getByRole('checkbox'))
+        await fireEvent.click(action)
+        await fireEvent.click(action)
+        expect(
+          await panel.findByText(index === 2 ? '已解除指定，保留本季订阅。' : '已指定本季订阅来源。'),
+        ).toBeVisible()
+        await fireEvent.click(panel.getByText('关闭'))
+      }
+      expect(mocks.apiPost.mock.calls.map(([path, body]) => [path, body])).toEqual(
+        ['inspect', 'bind', 'inspect', 'bind', 'inspect', 'unbind'].map((action, index) => [
+          'subscribe/resource/group',
+          {
+            action,
+            media_source: 'themoviedb',
+            media_type: '电视剧',
+            media_id: '1396',
+            season: 0,
+            type_id: 'youtube.video',
+            source_id: 'youtube',
+            registration_id: 'batch',
+            ...(index < 2 ? { resource_id: 'a', author_id: 'publisher' } : { resource_id: 'b', playlist_id: 'A' }),
+          },
+        ]),
+      )
+    })
+
+    it('订阅失败不展示内部错误，重新查询后再次确认，失去权限关闭对话框', async () => {
+      mocks.apiPost
+        .mockResolvedValueOnce({ success: true, data: {} })
+        .mockRejectedValueOnce(new Error('secret'))
+        .mockResolvedValueOnce({ success: true, data: {} })
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [episodeVideo('a', 1, batch)])
+      const panel = await openPanel('指定来源订阅')
+      await fireEvent.click(await panel.findByRole('checkbox'))
+      await fireEvent.click(panel.getByRole('button', { name: '确认订阅' }))
+      await fireEvent.click(await panel.findByRole('button', { name: '重试' }))
+      expect(screen.queryByText(/secret/)).toBeNull()
+      expect(await panel.findByRole('button', { name: '确认订阅' })).toBeDisabled()
+      useUserStore().superUser = false
+      await nextTick()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('button', { name: /批量选集|指定来源订阅/ })).toBeNull()
+      expect(mocks.apiPost.mock.calls.map(([, body]) => body.action)).toEqual(['inspect', 'bind', 'inspect'])
+    })
   })
 
   it('shows each list once across channels and shares the download receipt without counting a video twice', async () => {

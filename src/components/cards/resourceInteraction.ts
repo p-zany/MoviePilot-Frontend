@@ -1,5 +1,6 @@
 import type { InjectionKey } from 'vue'
 import type { ResourceContext } from '@/api/types'
+import type { ResourceGroup } from '@/utils/resourceGroups'
 import {
   resourceDisplayUrl,
   resourceDownloadSelection,
@@ -41,7 +42,7 @@ export function describeVersion(context: ResourceContext) {
 }
 
 /** 只有当前搜索批次里的版本可以发起入库。回执保存在结果页，虚拟滚动回收卡片时不会丢失。 */
-export type ResourceOutcome = 'success' | 'failed' | 'denied'
+export type ResourceOutcome = 'success' | 'failed' | 'denied' | 'expired'
 interface ResourceCardState {
   version: ReturnType<typeof describeVersion>
   canSubmit: boolean
@@ -52,3 +53,20 @@ interface ResourceCardState {
 }
 
 export const resourceCardKey: InjectionKey<(key: string) => ResourceCardState | undefined> = Symbol('resource-card')
+
+/** 整季操作由结果页统一托管，卡片被虚拟网格回收不会重复提交或关闭交付进度。 */
+export type GroupAction = 'batch' | 'subscribe'
+export const groupActionKey: InjectionKey<
+  (
+    group: ResourceGroup,
+    title: string,
+  ) =>
+    | {
+        batch: boolean
+        subscribe: boolean
+        manage: boolean
+        disabled: boolean
+        open: (action: GroupAction) => void
+      }
+    | undefined
+> = Symbol('group-action')

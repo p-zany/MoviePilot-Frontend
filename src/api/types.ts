@@ -1990,6 +1990,12 @@ export interface SearchResource {
   episodes?: number[]
   /** 当前季分集资料的实际条数，仅用于展示覆盖情况，不能用作选集或入库依据。 */
   season_episode_count?: number | null
+  /** 本次查询允许展示的真实分集编号。总数或列表序号均不能代替它。 */
+  season_episode_numbers?: number[]
+  /** 来源核实已完成交付的集号，不含待确认项。 */
+  library_episodes?: number[]
+  /** 仅用于本人整季搜索。宿主会在授权时复查组身份，独立于补查能力。 */
+  can_subscribe?: boolean
   /** 匹配等级与平台原始顺序仅用于排序展示。 */
   match_level?: 'high' | 'possible' | 'low' | null
   source_order?: number | null

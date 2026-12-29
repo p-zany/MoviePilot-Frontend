@@ -6,6 +6,7 @@ import type { ResourceContext } from '@/api/types'
 import { groupControlsKey } from '@/composables/useResourceGroups'
 import { resourceDisplayUrl, resourceSourceName, resourceVersionKey } from '@/utils/resourceDownload'
 import { episodeCoverage, type ResourceGroup } from '@/utils/resourceGroups'
+import { groupActionKey } from './resourceInteraction'
 import OnlineResourceCard from './OnlineResourceCard.vue'
 
 /** 频道和列表始终展示摘要，只有明确搜索单集时优先直达组内的最佳候选。 */
@@ -34,6 +35,13 @@ const title = computed(
     playlist.value?.title ||
     members.value.find(item => item.resource.author_name)?.resource.author_name ||
     props.item.resource.author_id,
+)
+const actions = inject(groupActionKey)
+const menu = computed(() =>
+  props.group && title.value && !direct.value ? actions?.(props.group, title.value) : undefined,
+)
+const subscriptionTitle = computed(() =>
+  t(menu.value?.subscribe ? 'resource.binding.title' : 'resource.binding.manage'),
 )
 const cover = computed(() => resourceDisplayUrl(props.item.resource.thumbnail_url))
 const coverage = computed(() => episodeCoverage(members.value))
@@ -122,6 +130,32 @@ const videosId = useId()
         @click="state.toggle"
       >
         {{ t(state.expanded ? 'resource.online.collapse' : 'resource.online.expand') }}
+      </VBtn>
+      <VBtn
+        v-if="menu?.batch"
+        color="primary"
+        variant="tonal"
+        size="small"
+        :disabled="menu.disabled || state.disabled"
+        aria-haspopup="dialog"
+        prepend-icon="mdi-playlist-check"
+        @click="menu.open('batch')"
+      >
+        {{ t('resource.batch.title') }}
+      </VBtn>
+      <VBtn
+        v-if="menu?.subscribe || menu?.manage"
+        variant="text"
+        color="primary"
+        size="small"
+        icon
+        :disabled="menu.disabled || state.disabled"
+        aria-haspopup="dialog"
+        :aria-label="subscriptionTitle"
+        @click="menu.open('subscribe')"
+      >
+        <VIcon :icon="menu.subscribe ? 'mdi-bell-plus-outline' : 'mdi-bell-outline'" />
+        <VTooltip activator="parent" location="top">{{ subscriptionTitle }}</VTooltip>
       </VBtn>
     </div>
     <span v-if="state.status" role="status" class="px-4 pb-2 text-caption">{{
@@ -220,12 +254,12 @@ const videosId = useId()
 }
 .author-actions {
   gap: 0.5rem;
-  padding: 0.625rem 1rem;
+  padding: 0.625rem 0.65rem;
   /* 视图切换悬浮按钮占右下角 56px，窄屏同样留出点击区域。 */
-  padding-inline-end: 4rem;
+  padding-inline-end: 3.75rem;
 }
-.author-actions .v-btn {
-  padding-inline: 0.625rem;
+.author-actions .v-btn:not(.v-btn--icon) {
+  padding-inline: 0.375rem;
   min-block-size: 1.875rem;
   block-size: auto;
   max-inline-size: 100%;

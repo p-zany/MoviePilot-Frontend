@@ -5,14 +5,30 @@ import DialogCloseBtn from '@/@core/components/DialogCloseBtn.vue'
 import api from '@/api'
 import type { ResourceContext } from '@/api/types'
 import { useAuthStore, useUserStore } from '@/stores'
-import { describeVersion, resourceCardKey, type ResourceOutcome } from './resourceInteraction'
+import { groupRequest, type ResourceGroup } from '@/utils/resourceGroups'
+import { resourceVersionKey } from '@/utils/resourceDownload'
+import { batchNumbers, planEpisodes } from '@/utils/resourceEpisodes'
+import ResourceBatchDialog from './ResourceBatchDialog.vue'
+import ResourceBindingDialog from './ResourceBindingDialog.vue'
+import {
+  describeVersion,
+  groupActionKey,
+  resourceCardKey,
+  type GroupAction,
+  type ResourceOutcome,
+} from './resourceInteraction'
 
 /** 保存本次搜索的完整在线候选。筛选和视图切换只改变插槽内渲染的条目。 */
-const props = defineProps<{ items: ResourceContext[]; busy: boolean }>()
+const props = defineProps<{
+  items: ResourceContext[]
+  busy: boolean
+  groups?: ReadonlyMap<ResourceContext, ResourceGroup>
+}>()
 const { t } = useI18n()
 const user = useUserStore()
 const auth = useAuthStore()
-const canSubmit = computed(() => user.superUser && user.userID > 0 && Boolean(auth.token))
+const owner = user.userID
+const canSubmit = computed(() => user.superUser && user.userID > 0 && user.userID === owner && Boolean(auth.token))
 
 const versions = computed(
   () =>
@@ -55,6 +71,18 @@ const needsCheck = computed(() => Boolean(selected.value?.warning) && !matchChec
 const pending = shallowRef<{ key: string; controller: AbortController }>()
 const outcomes = ref(new Map<string, ResourceOutcome>())
 
+const deliveredEpisodes = new Map<string, number>()
+const groupDialog = shallowRef<{ action: GroupAction; group: ResourceGroup; title: string }>()
+const batchRows = computed(() =>
+  groupDialog.value?.action === 'batch' ? planEpisodes(groupDialog.value.group, props.items, deliveredEpisodes) : [],
+)
+function bindingRequest(group: ResourceGroup) {
+  return groupRequest(group, 'subscribe') || groupRequest(group, 'manage')
+}
+const binding = computed(() =>
+  groupDialog.value?.action === 'subscribe' ? bindingRequest(groupDialog.value.group) : undefined,
+)
+
 function isActionable(key: string) {
   const version = versions.value.get(key)
   return Boolean(version?.selection || version?.choices.length)
@@ -71,14 +99,33 @@ provide(resourceCardKey, key => {
   return {
     version,
     canSubmit: canImport(key),
-    disabled: props.busy || Boolean(pending.value),
+    disabled: props.busy || Boolean(pending.value || groupDialog.value),
     pending: pending.value?.key === key,
     outcome: outcomes.value.get(key),
     openConfirmation: () => openConfirmation(key),
   }
 })
 
+// 弹窗只使用当前可见分组，重新筛选或补查后需重新核对。
+provide(groupActionKey, (group, title) => {
+  if (!canSubmit.value) return
+  const batch = batchNumbers(group).length > 0 && group.items.some(item => isActionable(resourceVersionKey(item)))
+  const source = bindingRequest(group)
+  return {
+    batch,
+    subscribe: source?.anchor.resource.can_subscribe === true,
+    manage: Boolean(source),
+    disabled: props.busy || Boolean(pending.value || selectedKey.value || groupDialog.value),
+    open(action) {
+      if (!canSubmit.value || props.busy || pending.value || selectedKey.value || groupDialog.value) return
+      if (!(action === 'batch' ? batch : source) || !props.groups || ![...props.groups.values()].includes(group)) return
+      groupDialog.value = { action, group, title }
+    },
+  }
+})
+
 function resetInteraction() {
+  groupDialog.value = undefined
   selectedKey.value = undefined
   pending.value?.controller.abort()
   pending.value = undefined
@@ -89,20 +136,35 @@ watch(versions, () => {
   if (selectedKey.value && !isActionable(selectedKey.value)) selectedKey.value = undefined
   if (pending.value && !isActionable(pending.value.key)) resetInteraction()
   for (const key of outcomes.value.keys()) {
-    if (!isActionable(key)) outcomes.value.delete(key)
+    if (!isActionable(key)) {
+      outcomes.value.delete(key)
+      deliveredEpisodes.delete(key)
+    }
   }
 })
 watch(
+  () => props.groups,
+  () => {
+    groupDialog.value = undefined
+  },
+  { flush: 'sync' },
+)
+watch(
   () => props.busy,
   busy => {
-    if (busy) selectedKey.value = undefined
+    if (busy) {
+      selectedKey.value = undefined
+      groupDialog.value = undefined
+    }
   },
+  { flush: 'sync' },
 )
 watch(
   [() => user.userID, () => user.superUser, () => auth.token],
   () => {
     resetInteraction()
     outcomes.value.clear()
+    deliveredEpisodes.clear()
   },
   { flush: 'sync' },
 )
@@ -110,15 +172,30 @@ onBeforeUnmount(resetInteraction)
 onDeactivated(resetInteraction)
 
 function openConfirmation(key: string) {
-  if (canImport(key) && !props.busy && !pending.value) selectedKey.value = key
+  if (canImport(key) && !props.busy && !groupDialog.value && !pending.value) selectedKey.value = key
 }
 
-async function submit() {
-  const version = selected.value
-  const identity = selection.value
-  if (!version || !identity || !canImport(version.key) || props.busy || pending.value || needsCheck.value) return
+function submit() {
+  if (!selected.value || !selection.value || needsCheck.value || groupDialog.value) return
+  const { key } = selected.value
+  const number = choice.value
   selectedKey.value = undefined
-  const { key } = version
+  void deliver(key, number)
+}
+
+function submitEpisode(key: string, number: number) {
+  const row = batchRows.value.find(item => item.episode === number)
+  const registration = groupDialog.value?.group.items[0].resource.registration_id
+  if (!registration || !row || row.inLibrary) return
+  if (row.matched.includes(key)) return deliver(key, undefined, registration)
+  if (row.manual.includes(key)) return deliver(key, number, registration)
+}
+
+// 单个和批量入口使用同一份宿主身份、确认要求和回执，逐条按当前授权重新取值。
+async function deliver(key: string, number?: number, registration?: string): Promise<ResourceOutcome | undefined> {
+  const version = versions.value.get(key)
+  const identity = number === undefined ? version?.selection : version?.choose(number)
+  if (!version || !identity || !canImport(key) || props.busy || pending.value) return
 
   const controller = new AbortController()
   pending.value = { key, controller }
@@ -129,6 +206,8 @@ async function submit() {
       'download/resource',
       version.warning ? { ...identity, confirm_match: true } : identity,
       {
+        // 批量请求逐集核验来源注册批次。原单集协议保持不变。
+        ...(registration ? { params: { registration_id: registration } } : {}),
         feedback: 'silent',
         signal: controller.signal,
       },
@@ -138,12 +217,17 @@ async function submit() {
       !result?.requires_confirmation &&
       typeof result?.download_id === 'string' &&
       /^resource:[0-9a-f]{64}$/.test(result.download_id)
-    outcomes.value.set(key, delivered ? 'success' : 'failed')
+    const outcome = delivered ? 'success' : 'failed'
+    if (delivered && identity.media_type === '电视剧') deliveredEpisodes.set(key, identity.episodes[0])
+    outcomes.value.set(key, outcome)
+    return outcome
   } catch (error) {
     if (controller.signal.aborted) return
     // 不透传可能包含路径或播放地址的 HTTP 错误正文。
-    const denied = error instanceof Error && 'status' in error && error.status === 403
-    outcomes.value.set(key, denied ? 'denied' : 'failed')
+    const status = error instanceof Error && 'status' in error ? error.status : undefined
+    const outcome = status === 401 || status === 403 ? 'denied' : status === 409 ? 'expired' : 'failed'
+    outcomes.value.set(key, outcome)
+    return outcome
   } finally {
     if (pending.value?.controller === controller) pending.value = undefined
   }
@@ -152,6 +236,21 @@ async function submit() {
 
 <template>
   <slot />
+  <ResourceBatchDialog
+    v-if="groupDialog && batchRows.length"
+    :title="groupDialog.title"
+    :group="groupDialog.group"
+    :rows="batchRows"
+    :versions="versions"
+    :submit="submitEpisode"
+    @close="groupDialog = undefined"
+  />
+  <ResourceBindingDialog
+    v-if="groupDialog && binding"
+    :title="groupDialog.title"
+    :request="binding"
+    @close="groupDialog = undefined"
+  />
   <VDialog
     v-if="items.length"
     :model-value="Boolean(selected)"

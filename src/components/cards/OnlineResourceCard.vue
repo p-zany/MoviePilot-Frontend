@@ -87,8 +87,8 @@ const failedImage = ref<string>()
             <span v-if="version.resolution">{{ version.resolution }}</span>
           </span>
         </span>
-        <span v-if="state.outcome === 'failed' || state.outcome === 'denied'" class="version__error" role="alert">
-          {{ state.outcome === 'denied' ? t('resource.online.denied') : t('resource.online.failed') }}
+        <span v-if="state.outcome && state.outcome !== 'success'" class="version__error" role="alert">
+          {{ t('resource.online.' + state.outcome) }}
         </span>
       </component>
       <VCardActions class="version__action pa-2" aria-live="polite">

@@ -2031,6 +2031,7 @@ useNativePageHeader({
       v-if="isRefreshed"
       :key="hasResourceItems ? resourceBatch : 0"
       :items="resourceItems"
+      :groups="online.groups"
       :busy="searchPending || showingAiResults"
     >
       <div v-if="hasData && hasMusicCandidates && !progressActive" class="app-filter-bar app-filter-bar--compact mb-3">
