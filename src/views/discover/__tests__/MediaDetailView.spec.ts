@@ -667,6 +667,74 @@ describe('MediaDetailView detail and actions', () => {
     },
   )
 
+  it.each([{ sites: [] }, { sites: [91] }])(
+    'preserves an explicit episode after site selection %j',
+    async ({ sites }) => {
+      const user = userEvent.setup()
+      const media = createMediaInfo({ season: 1, title: '核对剧', tmdb_id: 8504, type: '电视剧' })
+      const site = createSubscribeSite({ id: 91, is_active: true })
+      await renderDetail({ media, selectedSites: [91], sites: [site] })
+      await user.click(screen.getByRole('button', { name: /搜索资源/ }))
+      const season = await screen.findByRole('spinbutton', { name: '季号' })
+      const episode = screen.getByRole('spinbutton', { name: '集号' })
+      expect(season).toHaveValue(1)
+      await user.type(episode, '10')
+      await user.clear(season)
+      expect(episode).toHaveValue(null)
+      expect(episode).toBeDisabled()
+      await user.type(season, '0')
+      await user.type(episode, '2')
+      await user.click(screen.getByText('标题'))
+      await waitFor(() => expect(mocks.openSharedDialog).toHaveBeenCalledOnce())
+      const [, , events] = mocks.openSharedDialog.mock.calls[0] as [
+        unknown,
+        unknown,
+        { search: (sites: number[]) => void },
+      ]
+      events.search(sites)
+      expect(mocks.routerPush).toHaveBeenCalledWith({
+        path: '/resource',
+        query: expect.objectContaining({ season: 0, episode: 2, sites: sites.join(','), type: '电视剧' }),
+      })
+    },
+  )
+
+  it('rejects invalid numbers and permits clearing the inherited season to search the whole series', async () => {
+    const user = userEvent.setup()
+    await renderDetail({ media: createMediaInfo({ type: '电视剧', season: 3 }) })
+    await user.click(screen.getByRole('button', { name: /搜索资源/ }))
+    const season = await screen.findByRole('spinbutton', { name: '季号' })
+    const episode = screen.getByRole('spinbutton', { name: '集号' })
+    for (const value of ['0', '-1', '1.5']) {
+      await fireEvent.update(episode, value)
+      await waitFor(() => expect(screen.getByText(/季号从 0 开始/)).toBeVisible())
+      await fireEvent.click(screen.getByText('标题'))
+      expect(mocks.routerPush).not.toHaveBeenCalled()
+    }
+    await user.clear(season)
+    await user.click(screen.getByText('标题'))
+    await waitFor(() =>
+      expect(mocks.routerPush).toHaveBeenCalledWith({
+        path: '/resource',
+        query: expect.objectContaining({ season: null, episode: null, sites: '' }),
+      }),
+    )
+  })
+
+  it('supports keyboard episode search without a configured site', async () => {
+    const user = userEvent.setup()
+    await renderDetail({ media: createMediaInfo({ type: '电视剧', season: 2 }) })
+    await user.click(screen.getByRole('button', { name: /搜索资源/ }))
+    await user.type(await screen.findByRole('spinbutton', { name: '集号' }), '9{Enter}')
+    await waitFor(() =>
+      expect(mocks.routerPush).toHaveBeenCalledWith({
+        path: '/resource',
+        query: expect.objectContaining({ season: 2, episode: 9, area: 'title', sites: '' }),
+      }),
+    )
+    expect(mocks.openSharedDialog).not.toHaveBeenCalled()
+  })
+
   it('preserves season zero when searching all TV sources', async () => {
     const user = userEvent.setup()
     const media = createMediaInfo({ season: 0, title: '特别篇', tmdb_id: 8503, type: '电视剧' })

@@ -2016,6 +2016,10 @@ export default {
     },
     search: {
       byTitle: 'Title',
+      season: 'Season',
+      episode: 'Episode',
+      scopeHint: 'Leave both blank for the series or enter just a season.',
+      invalidScope: 'Use whole numbers. Seasons start at 0 and episodes at 1.',
       byImdb: 'IMDB Link',
     },
     info: {
@@ -2288,6 +2292,14 @@ export default {
       title: 'Online',
       verified: 'Verified channel',
       resourceId: 'Resource ID {id}',
+      target: 'Target {episode}',
+      checkMatch: 'Check match',
+      matchChecked: 'I verified this video is {episode}.',
+      viewOnly: 'View only',
+      sitesOnly: 'Only selected sites were searched. Choose “All sources” to include online videos.',
+      incomplete: 'Some sources could not finish the search. Please try again later.',
+      noEpisode: 'No candidates found for this episode. Check the season and episode numbers or search by season.',
+      uncertainOnly: 'All matches need review. Check the original videos to verify the season and episode.',
       viewOriginal: 'View original video',
       download: 'Add to library',
       confirm: 'Add to library',
@@ -2333,6 +2345,7 @@ export default {
         rule_id_missing: 'Rule group “{name}” references missing rule IDs: {ids}. Repair the references.',
         rule_syntax_invalid:
           'Rule group “{name}” has invalid syntax. Check operators, parentheses and priority levels.',
+        provider_timeout: 'Some sources timed out. Results may be incomplete.',
         provider_error: 'Some sources failed; availability is unknown.',
         provider_cooldown: 'Some sources are cooling down and were not searched.',
         provider_outcome_unknown: 'Some source statuses are unknown.',

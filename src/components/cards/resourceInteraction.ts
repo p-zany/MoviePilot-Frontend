@@ -23,6 +23,7 @@ export function describeVersion(context: ResourceContext) {
     verified: resource.attributes?.verified === true,
     duration: resourceDuration(resource.duration_seconds),
     episode: resourceEpisode(resource),
+    warning: typeof resource.match_warning === 'string' ? resource.match_warning.trim() : '',
     mediaTitle: media_info?.title_year || media_info?.title,
     title: resource.title,
     id: resource.resource_id,

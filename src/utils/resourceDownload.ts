@@ -104,10 +104,14 @@ function isSingleEpisode(resource: SearchResource): resource is SearchResource &
 }
 
 /** 与种子的季集筛选值共用 “S01 E01” 格式。 */
-export function resourceEpisode(resource: SearchResource): string {
-  if (!isSingleEpisode(resource)) return ''
+export function formatResourceEpisode(season: number, episode: number): string {
   const pad = (value: number) => String(value).padStart(2, '0')
-  return `S${pad(resource.season)} E${pad(resource.episodes[0])}`
+  return `S${pad(season)} E${pad(episode)}`
+}
+
+/** 只显示候选自身的季集，不使用当前请求补全。 */
+export function resourceEpisode(resource: SearchResource): string {
+  return isSingleEpisode(resource) ? formatResourceEpisode(resource.season, resource.episodes[0]) : ''
 }
 
 /** 仅对宿主允许交付的单部电影或单集生成请求。按白名单逐项复制，忽略所有展示属性。 */
@@ -123,6 +127,12 @@ export function resourceDownloadSelection(context: ResourceContext): ResourceDow
     type_id.length > 128 ||
     source_id.length > 128 ||
     resource_id.length > 256
+  )
+    return null
+  // 需要核对的候选只能按宿主明确给出的唯一单集提交，拒绝异常提示与电影。
+  if (
+    context.resource.match_warning != null &&
+    (!nonempty(context.resource.match_warning) || !isSingleEpisode(context.resource))
   )
     return null
   const identity = { type_id, source_id, resource_id, media_source: 'themoviedb', media_id } as const

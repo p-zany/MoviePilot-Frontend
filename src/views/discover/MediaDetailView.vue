@@ -285,6 +285,7 @@ const selectedSites = ref<number[]>([])
 // 搜索方式 title/imdbid
 const searchType = ref('title')
 
+/** 显式清空季号表示按剧搜索，未传季号时沿用详情上下文。 */
 interface MediaSearchOptions {
   season?: number | null
   episode?: number | null
@@ -307,7 +308,42 @@ const pendingSearchResultType = ref<'torrent' | 'subtitle'>('torrent')
 // 站点选择后待执行的季集参数
 const pendingSearchOptions = ref<MediaSearchOptions>({})
 
-// 只在电影资源搜索开放全部来源，字幕和剧集保持原站点范围。
+// 每次打开菜单恢复详情页的季号。切季时丢弃旧集号，避免把同一集号带到另一季。
+const searchMenu = ref(false)
+const searchForm = ref<HTMLFormElement>()
+const searchSeason = ref('')
+const searchEpisode = ref('')
+const isSeries = computed(() => mediaDetail.value.type === '电视剧')
+watch(searchMenu, open => {
+  if (!open) return
+  searchSeason.value = mediaDetail.value.season?.toString() ?? ''
+  searchEpisode.value = ''
+})
+watch(searchSeason, () => {
+  searchEpisode.value = ''
+})
+
+function validSearchNumber(value: string, min: number) {
+  return !value || (/^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= min)
+}
+const validSeason = computed(() => validSearchNumber(searchSeason.value, 0))
+const validEpisode = computed(() => validSearchNumber(searchEpisode.value, 1))
+const validTarget = computed(() => !isSeries.value || (validSeason.value && validEpisode.value))
+
+function startResourceSearch(type: 'title' | 'imdbid') {
+  // 浏览器可能把未输完的负号、小数点等报告为空串，避免误按整季查询。
+  if (!validTarget.value || (searchForm.value && !searchForm.value.reportValidity())) return
+  searchMenu.value = false
+  const options = isSeries.value
+    ? {
+        season: searchSeason.value ? Number(searchSeason.value) : null,
+        episode: searchSeason.value && searchEpisode.value ? Number(searchEpisode.value) : null,
+      }
+    : {}
+  return clickSearch(type, 'torrent', options)
+}
+
+// 仅电影和剧集资源搜索开放全部来源，字幕保持原站点范围。
 const allowAllSources = computed(
   () =>
     (mediaDetail.value.type === '电影' || mediaDetail.value.type === '电视剧') &&
@@ -934,7 +970,7 @@ function joinArray(arr: string[]) {
 function handleSearch(resultType: 'torrent' | 'subtitle' = 'torrent', options: MediaSearchOptions = {}) {
   const identity = getMediaSubscribeIdentity(mediaDetail.value)
   if (!identity) return
-  const season = options.season ?? mediaDetail.value.season
+  const season = options.season === undefined ? mediaDetail.value.season : options.season
   const episode = options.episode ?? null
   router.push({
     path: '/resource',
@@ -1219,15 +1255,59 @@ useNativePageHeader({
                 <VIcon icon="mdi-magnify" />
               </template>
               {{ t('media.actions.searchResource') }}
-              <VMenu activator="parent" close-on-content-click>
-                <VList>
-                  <VListItem @click="clickSearch('title')">
-                    <VListItemTitle>{{ t('media.search.byTitle') }}</VListItemTitle>
-                  </VListItem>
-                  <VListItem @click="clickSearch('imdbid')">
-                    <VListItemTitle>{{ t('media.search.byImdb') }}</VListItemTitle>
-                  </VListItem>
-                </VList>
+              <VMenu
+                v-model="searchMenu"
+                activator="parent"
+                :width="isSeries ? '19rem' : undefined"
+                :close-on-content-click="validTarget"
+              >
+                <VCard>
+                  <form
+                    v-if="isSeries"
+                    ref="searchForm"
+                    class="px-4 pt-4 pb-2"
+                    @click.stop
+                    @submit.prevent="startResourceSearch('title')"
+                  >
+                    <div class="d-flex gap-3">
+                      <VTextField
+                        v-model="searchSeason"
+                        :mobile-layout="false"
+                        :label="t('media.search.season')"
+                        type="number"
+                        inputmode="numeric"
+                        min="0"
+                        density="compact"
+                        hide-details
+                        :error="!validSeason"
+                      />
+                      <VTextField
+                        v-model="searchEpisode"
+                        :mobile-layout="false"
+                        :label="t('media.search.episode')"
+                        type="number"
+                        inputmode="numeric"
+                        min="1"
+                        density="compact"
+                        hide-details
+                        :disabled="!searchSeason || !validSeason"
+                        :error="!validEpisode"
+                      />
+                    </div>
+                    <div class="mt-2 text-caption" :class="validTarget ? 'text-muted-foreground' : 'text-error'">
+                      {{ t(validTarget ? 'media.search.scopeHint' : 'media.search.invalidScope') }}
+                    </div>
+                    <button type="submit" hidden />
+                  </form>
+                  <VList>
+                    <VListItem :disabled="!validTarget" @click="startResourceSearch('title')">
+                      <VListItemTitle>{{ t('media.search.byTitle') }}</VListItemTitle>
+                    </VListItem>
+                    <VListItem :disabled="!validTarget" @click="startResourceSearch('imdbid')">
+                      <VListItemTitle>{{ t('media.search.byImdb') }}</VListItemTitle>
+                    </VListItem>
+                  </VList>
+                </VCard>
               </VMenu>
             </VBtn>
             <VBtn

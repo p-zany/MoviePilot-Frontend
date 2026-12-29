@@ -26,6 +26,16 @@ const versions = computed(
 
 const selectedKey = ref<string>()
 const selected = computed(() => (selectedKey.value ? versions.value.get(selectedKey.value) : undefined))
+// 核对只对当前弹框的这一条候选和疑点有效，取消、重开或提示更新后必须重新勾选。
+const matchChecked = ref(false)
+watch(
+  [selectedKey, () => selected.value?.warning],
+  () => {
+    matchChecked.value = false
+  },
+  { flush: 'sync' },
+)
+const needsCheck = computed(() => Boolean(selected.value?.warning) && !matchChecked.value)
 const pending = shallowRef<{ key: string; controller: AbortController }>()
 const outcomes = ref(new Map<string, ResourceOutcome>())
 
@@ -84,8 +94,8 @@ function openConfirmation(key: string) {
 
 async function submit() {
   const version = selected.value
+  if (!version?.selection || !canImport(version.key) || props.busy || pending.value || needsCheck.value) return
   selectedKey.value = undefined
-  if (!version?.selection || !canImport(version.key) || props.busy || pending.value) return
   const { key, selection } = version
 
   const controller = new AbortController()
@@ -95,7 +105,7 @@ async function submit() {
     // api 已解包宿主响应。缺少有效历史编号时不能把 HTTP 成功当作已入库。
     const result = await api.post<{ download_id?: unknown; requires_confirmation?: boolean }>(
       'download/resource',
-      selection,
+      version.warning ? { ...selection, confirm_match: true } : selection,
       {
         feedback: 'silent',
         signal: controller.signal,
@@ -143,16 +153,49 @@ async function submit() {
           {{ [selected.source, selected.channel, selected.duration].filter(Boolean).join(' · ') }}
         </div>
         <div class="num text-muted-foreground">{{ t('resource.online.resourceId', { id: selected.id }) }}</div>
-        <div class="mt-4 font-weight-medium num">
-          <span v-if="selected.mediaTitle">{{ selected.mediaTitle }} · </span>
-          <span v-if="selected.episode">{{ selected.episode }} · </span>TMDb {{ selected.selection.media_id }}
+        <div class="mt-4 font-weight-medium">
+          <div v-if="selected.mediaTitle">{{ selected.mediaTitle }}</div>
+          <div class="d-flex flex-wrap align-center gap-2 num">
+            <span v-if="selected.episode" class="text-no-wrap">
+              {{ selected.warning ? t('resource.online.target', { episode: selected.episode }) : selected.episode }}
+            </span>
+            <span class="text-muted-foreground text-no-wrap">TMDb {{ selected.selection.media_id }}</span>
+          </div>
         </div>
+        <template v-if="selected.warning">
+          <VAlert class="mt-3" type="warning" variant="tonal" density="compact">
+            <strong>{{ t('resource.online.checkMatch') }}</strong> {{ selected.warning }}
+          </VAlert>
+          <a
+            v-if="selected.pageUrl"
+            :href="selected.pageUrl"
+            class="d-inline-flex align-center gap-1 mt-3"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {{ t('resource.online.viewOriginal') }}
+            <VIcon icon="mdi-open-in-new" size="var(--mp-icon-sm)" />
+          </a>
+          <VCheckbox
+            v-model="matchChecked"
+            class="mt-2"
+            :mobile-layout="false"
+            density="compact"
+            hide-details
+            :label="t('resource.online.matchChecked', { episode: selected.episode.replace(' ', '\u00a0') })"
+          />
+        </template>
       </VCardText>
       <VDivider />
       <VCardActions class="app-dialog-actions">
         <VSpacer />
         <VBtn variant="text" @click="selectedKey = undefined">{{ t('common.cancel') }}</VBtn>
-        <VBtn color="primary" variant="flat" :disabled="busy || Boolean(pending) || !canSubmit" @click="submit">
+        <VBtn
+          color="primary"
+          variant="flat"
+          :disabled="busy || Boolean(pending) || !canSubmit || needsCheck"
+          @click="submit"
+        >
           {{ t('resource.online.confirm') }}
         </VBtn>
       </VCardActions>

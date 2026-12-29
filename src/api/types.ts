@@ -1979,6 +1979,8 @@ export interface SearchResource {
   media_id?: string | null
   season?: number | null
   episodes?: number[]
+  /** 有疑点时季集只代表提议的入库目标。无单集目标的候选只能查看。 */
+  match_warning?: string | null
   /** 只反映搜索当时的交付能力，下载时宿主仍会验证账号、最近一次搜索与注册批次。 */
   can_download?: boolean
   registration_id?: string

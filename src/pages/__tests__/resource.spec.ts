@@ -155,6 +155,16 @@ const movieRoute = {
   query: { media_source: 'themoviedb', media_id: '1396', type: '电影', title: '镜子', result_type: 'torrent' },
 }
 
+const episodeQuery = {
+  media_source: 'themoviedb',
+  media_id: '1396',
+  type: '电视剧',
+  title: '特别篇',
+  result_type: 'torrent',
+  season: '0',
+  episode: '2',
+}
+
 function video(id: string, title = '镜子修复版'): ResourceContext {
   return {
     torrent_info: null,
@@ -466,6 +476,23 @@ const searchRouteCases: SearchRouteCase[] = [
     streamParams: { keyword: '普通标题', sites: '1,2' },
   },
   {
+    apiEndpoint: 'search/media/1396',
+    apiParams: {
+      area: '',
+      media_source: 'themoviedb',
+      mtype: '电视剧',
+      title: '特别篇',
+      year: '',
+      season: '0',
+      episode: '2',
+    },
+    displayTitle: '按单集搜索',
+    expectedPath: '/api/v1/search/media/1396/stream',
+    query: episodeQuery,
+    result: createTorrent({ title: '按单集搜索' }),
+    streamParams: { media_source: 'themoviedb', mtype: '电视剧', title: '特别篇', season: '0', episode: '2' },
+  },
+  {
     apiEndpoint: 'search/media/42',
     apiParams: {
       area: 'CN',
@@ -741,6 +768,71 @@ describe('resource page search flow', () => {
     expect(screen.queryByText(/镜子修复版/)).not.toBeInTheDocument()
     expect(screen.getByTestId('resource-empty-state')).toBeVisible()
   })
+
+  it('retains episode and source scope across manual paging and drops the warning when there are other results', async () => {
+    await renderResource({ path: '/resource', query: episodeQuery })
+    const first = await latestEventSource()
+    const item = video('maybe', '特别篇（待确认）')
+    Object.assign(item.resource, { media_type: '电视剧', season: 0, episodes: [2], match_warning: '未标明是哪一季' })
+    finishPage(first, [item])
+    expect(await screen.findByText(/找到的资源都需要核对/)).toBeVisible()
+    expect(screen.getByRole('article')).toHaveTextContent('未标明是哪一季')
+    await fireEvent.click(screen.getAllByRole('button', { name: '继续加载' })[0])
+    const next = await latestEventSource(2)
+    expect(Object.fromEntries(new URL(next.url).searchParams)).toMatchObject({
+      season: '0',
+      episode: '2',
+      manual_paging: 'true',
+      page: '1',
+      source: 'opaque-source-a',
+    })
+    finishPage(next, [createTorrent({ title: '确定的种子' })], 1, false)
+    expect(await screen.findByText('确定的种子')).toBeVisible()
+    expect(screen.queryByText(/找到的资源都需要核对/)).toBeNull()
+    expect(screen.getByText(/未标明是哪一季/)).toBeVisible()
+  })
+
+  it('replays an episode from the latest search including numeric season zero on refresh', async () => {
+    mocks.apiGet.mockResolvedValueOnce({
+      success: true,
+      data: { params: { ...episodeQuery, season: 0, episode: 2 }, results: [] },
+    })
+    await renderResource()
+    expect(await screen.findByText(/未找到这一集的候选资源/)).toBeVisible()
+    expect(JSON.parse(localStorage.getItem('MP_ResourceSearchParams') || '{}')).toMatchObject(episodeQuery)
+    const emptyState = screen.getByRole('status', { name: '没有找到匹配的资源' })
+    await fireEvent.click(within(emptyState).getByRole('button', { name: '重新搜索' }))
+    const source = await latestEventSource()
+    expect(Object.fromEntries(new URL(source.url).searchParams)).toMatchObject({ season: '0', episode: '2' })
+    finishStream(source, [])
+  })
+
+  it.each([
+    { sites: '9', code: '', hint: '本次仅搜索了指定站点' },
+    { sites: '', code: 'provider_error', hint: '部分来源请求失败' },
+    { sites: '', code: 'provider_timeout', hint: '部分来源搜索超时' },
+    { sites: '', code: '', hint: '未找到这一集的候选资源' },
+  ])('explains the scope and outcome of an empty episode search ($hint)', async ({ sites, code, hint }) => {
+    await renderResource({ path: '/resource', query: { ...episodeQuery, sites } })
+    const diagnostics = createSearchDiagnostics()
+    diagnostics.warnings = code ? [{ code }] : []
+    finishPage(await latestEventSource(), [], 0, false, diagnostics)
+    await waitFor(() => expect(document.body).toHaveTextContent(hint))
+    if (code) {
+      expect(screen.getByText(/部分来源未能完成搜索/)).toBeVisible()
+      expect(screen.queryByText(/未找到这一集的候选资源/)).toBeNull()
+    }
+  })
+
+  it.each([{ type: '电影' }, { season: '' }, { episode: '0' }, { episode: '1.2' }])(
+    'omits invalid or out-of-scope episode parameters %j',
+    async patch => {
+      await renderResource({ path: '/resource', query: { ...episodeQuery, ...patch } })
+      const source = await latestEventSource()
+      expect(new URL(source.url).searchParams.has('episode')).toBe(false)
+      finishStream(source, [])
+    },
+  )
 
   it('shows diagnostics only after the current successful terminal event', async () => {
     await renderResource({ path: '/resource', query: { keyword: '诊断测试', result_type: 'torrent' } })

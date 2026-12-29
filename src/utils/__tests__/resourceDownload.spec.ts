@@ -141,6 +141,7 @@ describe('扩展资源身份和操作', () => {
     }
     for (const patch of [
       { season: undefined },
+      { match_warning: '  ' },
       { season: -1 },
       { season: 1.5 },
       { episodes: [] },
@@ -157,6 +158,7 @@ describe('扩展资源身份和操作', () => {
   it('缺少下载能力、电影混入季集或媒体身份错误时拒绝提交', () => {
     for (const patch of [
       { can_download: undefined },
+      { match_warning: '电影无核对目标' },
       { can_download: false },
       { season: 0 },
       { episodes: [1] },

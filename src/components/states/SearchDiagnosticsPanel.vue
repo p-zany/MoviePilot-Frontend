@@ -29,6 +29,7 @@ const warningCodes = new Set([
   ...ruleConfigurationWarningCodes,
   'rule_group_missing',
   'provider_error',
+  'provider_timeout',
   'provider_cooldown',
   'provider_outcome_unknown',
 ])

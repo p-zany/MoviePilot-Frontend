@@ -13,7 +13,7 @@ import type {
   SearchSourcePage,
   SubtitleInfo,
 } from '@/api/types'
-import { isResourceContext, resourceVersionKey } from '@/utils/resourceDownload'
+import { formatResourceEpisode, isResourceContext, resourceVersionKey } from '@/utils/resourceDownload'
 import ResourceResults from '@/components/cards/ResourceResults.vue'
 import OnlineResourceCard from '@/components/cards/OnlineResourceCard.vue'
 import TorrentCard from '@/components/cards/TorrentCard.vue'
@@ -110,25 +110,9 @@ function normalizeMediaSource(value: unknown): MediaDataSource | '' {
   return isMediaDataSource(normalized) ? normalized : ''
 }
 
-function createSearchParams(query: LocationQuery): SearchParams {
-  return {
-    keyword: query?.keyword?.toString() ?? '',
-    media_source: normalizeMediaSource(query?.media_source),
-    media_id: query?.media_id?.toString() ?? '',
-    type: query?.type?.toString() ?? '',
-    area: query?.area?.toString() ?? '',
-    title: query?.title?.toString() ?? '',
-    year: query?.year?.toString() ?? '',
-    season: query?.season?.toString() ?? '',
-    episode: query?.episode?.toString() ?? '',
-    sites: query?.sites?.toString() ?? '',
-    music_type: query?.music_type?.toString() ?? '',
-    result_type: query?.result_type?.toString() === 'subtitle' ? 'subtitle' : 'torrent',
-  }
-}
-
-function normalizeSearchParams(params?: Partial<SearchParams> | null): SearchParams {
-  return {
+// 路由、最近搜索和本地缓存统一处理，资源单集仅用于有媒体身份与明确季号的剧集。
+function normalizeSearchParams(params?: Partial<SearchParams> | LocationQuery | null): SearchParams {
+  const normalized = {
     keyword: params?.keyword?.toString() ?? '',
     media_source: normalizeMediaSource(params?.media_source),
     media_id: params?.media_id?.toString() ?? '',
@@ -142,6 +126,20 @@ function normalizeSearchParams(params?: Partial<SearchParams> | null): SearchPar
     music_type: params?.music_type?.toString() ?? '',
     result_type: params?.result_type?.toString() === 'subtitle' ? 'subtitle' : 'torrent',
   }
+  const { season, episode } = normalized
+  if (
+    normalized.result_type !== 'subtitle' &&
+    episode &&
+    (normalized.type !== '电视剧' ||
+      !hasValidMediaIdentity(normalized) ||
+      !/^\d+$/.test(season) ||
+      !Number.isSafeInteger(Number(season)) ||
+      !/^\d+$/.test(episode) ||
+      !Number.isSafeInteger(Number(episode)) ||
+      Number(episode) < 1)
+  )
+    normalized.episode = ''
+  return normalized
 }
 
 /** 判断搜索参数是否包含一组有效的枚举来源与原生媒体 ID。 */
@@ -210,7 +208,7 @@ function saveStoredSearchParams(params: SearchParams) {
   localStorage.setItem(resourceSearchParamsStorageKey, JSON.stringify(params))
 }
 
-const initialSearchParams = createSearchParams(route.query)
+const initialSearchParams = normalizeSearchParams(route.query)
 const activeSearchParams = ref<SearchParams>(initialSearchParams)
 const lastSearchParams = ref<SearchParams | null>(
   hasSearchKeyword(initialSearchParams) ? { ...initialSearchParams } : loadStoredSearchParams(),
@@ -292,6 +290,12 @@ const year = computed(() => activeSearchParams.value.year)
 
 // 搜索季
 const season = computed(() => activeSearchParams.value.season)
+const episodeTarget = computed(() => {
+  const { result_type, season, episode } = activeSearchParams.value
+  return result_type === 'torrent' && episode
+    ? formatResourceEpisode(Number(season), Number(episode)).replace(' ', '\u00a0')
+    : ''
+})
 
 // 搜索结果类型
 const resultType = computed(() => (activeSearchParams.value.result_type === 'subtitle' ? 'subtitle' : 'torrent'))
@@ -754,6 +758,7 @@ function buildSearchStreamUrl(params: SearchParams, requestToken?: string) {
     setSearchParam(url.searchParams, 'title', params.title)
     setSearchParam(url.searchParams, 'year', params.year)
     setSearchParam(url.searchParams, 'season', params.season)
+    setSearchParam(url.searchParams, 'episode', params.episode)
     setSearchParam(url.searchParams, 'sites', params.sites)
     setSearchParam(url.searchParams, 'music_type', params.music_type)
     if (params.type === '音乐') setSearchParam(url.searchParams, 'include_candidates', 'true')
@@ -1098,6 +1103,7 @@ async function requestSearchResults(params: SearchParams, requestToken?: string)
         title: params.title,
         year: params.year,
         ...(params.season ? { season: params.season } : {}),
+        ...(params.episode ? { episode: params.episode } : {}),
         ...(params.sites ? { sites: params.sites } : {}),
         ...(params.music_type ? { music_type: params.music_type } : {}),
         ...(params.type === '音乐' ? { include_candidates: true } : {}),
@@ -1659,6 +1665,14 @@ const hasRefreshableSearch = computed(
 const ruleConfigurationError = computed(
   () => !isSubtitleSearch.value && hasRuleConfigurationError(searchDiagnostics.value),
 )
+// 不将筛选后只剩的版本误报为整次检索仅有待核对结果。
+const onlyUncertainMatches = computed(
+  () =>
+    episodeTarget.value &&
+    !rawDataList.value.length &&
+    hasResourceItems.value &&
+    resourceItems.value.every(item => item.resource.match_warning),
+)
 const searchEmptyTitle = computed(() => {
   if (ruleConfigurationError.value) return t('resource.ruleConfigurationError')
   return errorDescription.value === t('resource.noResourceFound') ? t('torrent.noResults') : errorDescription.value
@@ -1666,6 +1680,12 @@ const searchEmptyTitle = computed(() => {
 
 const searchEmptyDescription = computed(() => {
   if (ruleConfigurationError.value) return t('resource.ruleConfigurationErrorHint')
+  if (episodeTarget.value) {
+    if (activeSearchParams.value.sites) return t('resource.online.sitesOnly')
+    if (searchDiagnostics.value?.warnings.some(item => ['provider_timeout', 'provider_error'].includes(item.code)))
+      return t('resource.online.incomplete')
+    if (errorDescription.value === t('resource.noResourceFound')) return t('resource.online.noEpisode')
+  }
   return hasRefreshableSearch.value ? t('resource.emptySearchHint') : t('resource.emptyStartHint')
 })
 
@@ -1706,7 +1726,7 @@ watch(
     if (route.path !== '/resource') return
     if (Object.keys(query).length === 0) return
 
-    const nextSearchParams = createSearchParams(query)
+    const nextSearchParams = normalizeSearchParams(query)
     if (!hasSearchKeyword(nextSearchParams)) return
 
     activeSearchParams.value = nextSearchParams
@@ -1830,7 +1850,7 @@ useNativePageHeader({
                   {{ t('resource.year') }}: {{ year }}
                 </VChip>
                 <VChip v-if="season" class="search-tag progress-tag" color="primary" size="small" variant="tonal">
-                  {{ t('resource.season') }}: {{ season }}
+                  {{ episodeTarget || t('resource.season') + ': ' + season }}
                 </VChip>
               </div>
             </div>
@@ -1868,7 +1888,11 @@ useNativePageHeader({
     >
       <div class="resource-page-header__copy">
         <VPageContentTitle
-          :title="isSubtitleSearch ? t('resource.subtitleSearchResults') : t('resource.searchResults')"
+          :title="
+            isSubtitleSearch
+              ? t('resource.subtitleSearchResults')
+              : [t('resource.searchResults'), episodeTarget].filter(Boolean).join(' · ')
+          "
           class="resource-page-header__title my-0"
           style="margin-block: 0"
         />
@@ -1946,6 +1970,16 @@ useNativePageHeader({
       v-if="isRefreshed && !progressActive && !loadingNextPage && !isSubtitleSearch && searchDiagnostics"
       :diagnostics="searchDiagnostics"
     />
+
+    <VAlert
+      v-if="showResultHeader && hasData && onlyUncertainMatches"
+      type="warning"
+      variant="tonal"
+      density="compact"
+      class="my-3"
+    >
+      {{ t('resource.online.uncertainOnly') }}
+    </VAlert>
 
     <!-- 筛选为空、切换视图或进入智能推荐时仍保留该批次的在线版本回执。 -->
     <ResourceResults

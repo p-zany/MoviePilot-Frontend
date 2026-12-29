@@ -35,7 +35,9 @@ const failedImage = ref<string>()
         <span v-if="state.canSubmit" class="d-sr-only">{{ action }}</span>
         <span class="version__heading">
           <span class="text-h6 font-weight-semibold">{{ title }}</span>
-          <span v-if="version.episode" class="num text-mp-body font-weight-semibold">{{ version.episode }}</span>
+          <span v-if="version.episode" class="num text-mp-body font-weight-semibold text-no-wrap">
+            {{ version.warning ? t('resource.online.target', { episode: version.episode }) : version.episode }}
+          </span>
           <VChip color="info" size="x-small" variant="tonal" class="rounded-sm">
             {{ t('resource.online.title') }}
           </VChip>
@@ -53,6 +55,9 @@ const failedImage = ref<string>()
         <span class="version__details">
           <span v-if="version.title !== title" class="text-subtitle-2 text-high-emphasis font-weight-medium">
             {{ version.title }}
+          </span>
+          <span v-if="version.warning" class="version__warning">
+            <strong>{{ t('resource.online.checkMatch') }}</strong> {{ version.warning }}
           </span>
           <span class="version__meta">
             <span class="font-weight-semibold text-foreground">{{ version.source }}</span>
@@ -90,7 +95,9 @@ const failedImage = ref<string>()
           {{ t('resource.online.viewOriginal') }}
           <VIcon icon="mdi-open-in-new" size="var(--mp-icon-sm)" />
         </a>
-        <span v-if="!version.selection">{{ t('resource.online.unavailable') }}</span>
+        <span v-if="!version.selection">{{
+          t(version.warning && !version.episode ? 'resource.online.viewOnly' : 'resource.online.unavailable')
+        }}</span>
         <span v-else-if="state.outcome === 'success'" class="version__complete">
           <VIcon icon="mdi-check-circle-outline" size="var(--mp-icon-sm)" />
           {{ t('resource.online.success') }}
@@ -222,6 +229,11 @@ button.version__body:focus-visible {
 
 .version__complete {
   color: var(--mp-success-fg);
+}
+
+.version__warning {
+  color: var(--mp-warning-fg);
+  font-size: var(--mp-text-subbody);
 }
 
 .version__error {

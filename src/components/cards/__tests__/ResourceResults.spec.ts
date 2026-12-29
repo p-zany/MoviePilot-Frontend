@@ -181,6 +181,71 @@ describe('在线视频版本选择', () => {
     expect(await screen.findByText('已入库')).toBeVisible()
   })
 
+  it.each(['card', 'row'])('%s 将待核对的目标和实际疑点并列，核对只用于当前确认', async viewType => {
+    const submitted = vi.fn()
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        submitted(await request.json())
+        return apiJson(delivered)
+      }),
+    )
+    const item = version('clip')
+    const warning = '标题写有 02，未注明季号'
+    Object.assign(item.resource, { media_type: '电视剧', season: 0, episodes: [2], match_warning: warning })
+    const { rerender } = await renderResults()
+    await rerender({ items: [item], viewType })
+    const article = screen.getByRole('article')
+    expect(article).toHaveTextContent('目标 S00 E02')
+    expect(article).toHaveTextContent('待核对')
+    expect(article).toHaveTextContent(warning)
+    await fireEvent.click(within(article).getByRole('button', { name: /待核对/ }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/标题写有 02/)).toBeVisible()
+    expect(dialog.getByRole('link', { name: '查看原视频' })).toHaveAttribute('target', '_blank')
+    const confirmButton = dialog.getByRole('button', { name: '确认入库' })
+    expect(confirmButton).toBeDisabled()
+    await fireEvent.click(confirmButton)
+    expect(submitted).not.toHaveBeenCalled()
+    await fireEvent.click(dialog.getByRole('checkbox', { name: /我已核对.*S00\sE02/ }))
+    expect(confirmButton).toBeEnabled()
+    await fireEvent.click(dialog.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
+    const reopened = await choose(0)
+    const checkbox = reopened.getByRole('checkbox')
+    expect(checkbox).not.toBeChecked()
+    await fireEvent.click(checkbox)
+    await rerender({ items: [{ resource: { ...item.resource, match_warning: '仅有频道相符' } }] })
+    expect(checkbox).not.toBeChecked()
+    expect(submitted).not.toHaveBeenCalled()
+    await fireEvent.click(checkbox)
+    await fireEvent.click(reopened.getByRole('button', { name: '确认入库' }))
+    expect(await screen.findByText('已入库')).toBeVisible()
+    expect(submitted).toHaveBeenCalledExactlyOnceWith({
+      type_id: 'youtube.video',
+      source_id: 'youtube',
+      resource_id: 'clip',
+      media_type: '电视剧',
+      media_source: 'themoviedb',
+      media_id: '1396',
+      season: 0,
+      episodes: [2],
+      confirm_match: true,
+    })
+  })
+
+  it('不能从查询目标补齐未知集号，保留只读提示与独立链接', async () => {
+    const item = version('unknown', false)
+    Object.assign(item.resource, { media_type: '电视剧', match_warning: '标题未注明季集' })
+    const { rerender } = await renderResults()
+    await rerender({ items: [item] })
+    const card = within(screen.getByRole('article'))
+    expect(card.getByText('仅供查看')).toBeVisible()
+    expect(card.getByRole('link')).toHaveAttribute('href', item.resource.page_url)
+    expect(card.queryByRole('button')).toBeNull()
+    await fireEvent.click(card.getByText(/标题未注明季集/))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('同名版本分开确认，仅提交所选版本六个字段，切换列表或重排不串状态', async () => {
     const submitted = vi.fn()
     server.use(
