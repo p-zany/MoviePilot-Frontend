@@ -815,7 +815,7 @@ describe('MediaCard', () => {
     expect(container.querySelector('img[src*="no-image"]')).toBeNull()
   })
 
-  it('routes directly to resource search when no active sites are available', async () => {
+  it('searches all TV sources when saved sites are no longer active', async () => {
     installSearchHandlers([], [3, 5], 'tv')
     const media = createMediaInfo({ season: 4, title: '直接搜索剧集', tmdb_id: 9501, type: '电视剧' })
     const { container } = await renderCard(media)
@@ -831,7 +831,7 @@ describe('MediaCard', () => {
           media_id: '9501',
           media_source: 'themoviedb',
           season: 4,
-          sites: '3,5',
+          sites: '',
           title: '直接搜索剧集',
           type: '电视剧',
           year: '2026',

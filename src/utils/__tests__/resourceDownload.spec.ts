@@ -61,7 +61,34 @@ describe('扩展资源身份和操作', () => {
     }
   })
 
-  it('搜索能力不代表下载能力，不允许提交季集或错误的媒体身份', () => {
+  it('单集身份必须明确，同一视频用于不同集时隔离回执', () => {
+    const episode = { ...candidate.resource, media_type: '电视剧', season: 0, episodes: [2] }
+    expect(resourceDownloadSelection({ resource: episode })).toStrictEqual({
+      ...identity,
+      media_type: '电视剧',
+      season: 0,
+      episodes: [2],
+    })
+    const key = resourceVersionKey({ resource: episode })
+    for (const patch of [{ season: 1 }, { episodes: [1] }]) {
+      expect(resourceVersionKey({ resource: { ...episode, ...patch } })).not.toBe(key)
+    }
+    for (const patch of [
+      { season: undefined },
+      { season: -1 },
+      { season: 1.5 },
+      { episodes: [] },
+      { episodes: [0] },
+      { episodes: [-1] },
+      { episodes: [1, 2] },
+      { episodes: [2.5] },
+      { episodes: undefined },
+    ]) {
+      expect(resourceDownloadSelection({ resource: { ...episode, ...patch } })).toBeNull()
+    }
+  })
+
+  it('缺少下载能力、电影混入季集或媒体身份错误时拒绝提交', () => {
     for (const patch of [
       { can_download: undefined },
       { can_download: false },

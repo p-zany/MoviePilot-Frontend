@@ -36,21 +36,46 @@ export function resourceVersionKey({ resource }: ResourceContext): string {
     resource.media_source,
     resource.media_type,
     resource.media_id,
+    resource.season,
+    resource.episodes,
     resource.registration_id,
   ])
 }
 
-/** 仅对宿主允许交付的单部 TMDb 电影生成请求。按白名单逐项复制，忽略所有展示属性。 */
+/** 单集身份必须来自资源本身。第零季为特别篇，不能当作未指定。 */
+function isSingleEpisode(resource: SearchResource): resource is SearchResource & {
+  media_type: '电视剧'
+  season: number
+  episodes: [number]
+} {
+  const { media_type, season, episodes } = resource
+  return (
+    media_type === '电视剧' &&
+    season != null &&
+    Number.isSafeInteger(season) &&
+    season >= 0 &&
+    Array.isArray(episodes) &&
+    episodes.length === 1 &&
+    Number.isSafeInteger(episodes[0]) &&
+    episodes[0] > 0
+  )
+}
+
+/** 与种子的季集筛选值共用 “S01 E01” 格式。 */
+export function resourceEpisode(resource: SearchResource): string {
+  if (!isSingleEpisode(resource)) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `S${pad(resource.season)} E${pad(resource.episodes[0])}`
+}
+
+/** 仅对宿主允许交付的单部电影或单集生成请求。按白名单逐项复制，忽略所有展示属性。 */
 export function resourceDownloadSelection(context: ResourceContext): ResourceDownloadSelection | null {
   if (!isResourceContext(context) || context.media_info_is_target === false) return null
   const { type_id, source_id, resource_id, media_source, media_type, media_id, season, episodes, can_download } =
     context.resource
   if (
     can_download !== true ||
-    season != null ||
-    (episodes && episodes.length) ||
     media_source !== 'themoviedb' ||
-    media_type !== '电影' ||
     typeof media_id !== 'string' ||
     !/^[1-9]\d{0,8}$/.test(media_id) ||
     type_id.length > 128 ||
@@ -58,7 +83,18 @@ export function resourceDownloadSelection(context: ResourceContext): ResourceDow
     resource_id.length > 256
   )
     return null
-  return { type_id, source_id, resource_id, media_source: 'themoviedb', media_type, media_id }
+  const identity = { type_id, source_id, resource_id, media_source: 'themoviedb', media_id } as const
+  if (isSingleEpisode(context.resource)) {
+    return {
+      ...identity,
+      media_type: '电视剧',
+      season: context.resource.season,
+      episodes: [context.resource.episodes[0]],
+    }
+  }
+  if (media_type !== '电影' || season != null || (episodes != null && (!Array.isArray(episodes) || episodes.length)))
+    return null
+  return { ...identity, media_type }
 }
 
 /** 保留秒数以便比较相近片长，未知时长不当成零秒。 */

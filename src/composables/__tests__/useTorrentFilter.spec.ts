@@ -60,6 +60,24 @@ function createVideo(id: string, source = 'youtube'): ResourceContext {
 }
 
 describe('useTorrentFilter', () => {
+  it('按资源的实际季集筛选在线版本和种子，忽略共享搜索上下文里的季集', () => {
+    const filter = useTorrentFilter()
+    const torrent = createTorrent({ name: '一', site: 'A' })
+    torrent.meta_info.season_episode = 'S01 E01'
+    const videos = [createVideo('first'), createVideo('second')]
+    videos.forEach((video, season) => {
+      video.meta_info = torrent.meta_info
+      Object.assign(video.resource, { media_type: '电视剧', season, episodes: [1] })
+    })
+    const results = () => filter.mergeResults(filter.filterRowData([torrent], false, videos))
+    expect(results()).toHaveLength(3)
+    expect(filter.filterOptions.season).toEqual(['S01 E01', 'S00 E01'])
+    filter.filterForm.season = ['S01 E01']
+    expect(results()).toEqual([torrent, videos[1]])
+    filter.filterForm.season = ['S00 E01']
+    expect(results()).toEqual([videos[0]])
+  })
+
   it.each(['filterRowData', 'filterCardData'] as const)(
     '%s keeps each video selectable while filtering both kinds by type, site and resolution',
     view => {

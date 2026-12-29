@@ -179,6 +179,7 @@ let isCardActive = false
 
 // 所有站点
 const allSites = ref<Site[]>([])
+const allowAllSources = computed(() => props.media?.type === '电影' || props.media?.type === '电视剧')
 
 // 选中的站点
 const selectedSites = ref<number[]>([])
@@ -200,7 +201,7 @@ function openSearchSiteDialog() {
     {
       sites: allSites.value,
       selected: selectedSites.value,
-      allowAllSources: props.media?.type === '电影',
+      allowAllSources: allowAllSources.value,
     },
     {
       search: searchSites,
@@ -449,8 +450,8 @@ async function clickSearch() {
   if (allSites.value?.length > 0) {
     openSearchSiteDialog()
   } else {
-    // 没有可用站点时，历史站点偏好不能阻止电影插件来源参与。
-    if (props.media?.type === '电影') selectedSites.value = []
+    // 没有可用站点时，历史站点偏好不能阻止插件来源参与。
+    if (allowAllSources.value) selectedSites.value = []
     handleSearch()
   }
 }

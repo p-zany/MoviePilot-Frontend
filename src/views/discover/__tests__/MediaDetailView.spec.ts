@@ -667,6 +667,27 @@ describe('MediaDetailView detail and actions', () => {
     },
   )
 
+  it('preserves season zero when searching all TV sources', async () => {
+    const user = userEvent.setup()
+    const media = createMediaInfo({ season: 0, title: '特别篇', tmdb_id: 8503, type: '电视剧' })
+    const site = createSubscribeSite({ id: 91, is_active: true })
+    await renderDetail({ media, type: '电视剧', selectedSites: [91], sites: [site] })
+    await user.click(await screen.findByRole('button', { name: /搜索资源/ }))
+    await user.click(await screen.findByText('标题'))
+    await waitFor(() => expect(mocks.openSharedDialog).toHaveBeenCalledOnce())
+    const [, props, events] = mocks.openSharedDialog.mock.calls[0] as [
+      unknown,
+      unknown,
+      { search: (sites: number[]) => void },
+    ]
+    expect(props).toMatchObject({ allowAllSources: true })
+    events.search([])
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      path: '/resource',
+      query: expect.objectContaining({ season: 0, sites: '', type: '电视剧' }),
+    })
+  })
+
   it('opens site selection and routes with the selected sites', async () => {
     const site = createSubscribeSite({ id: 91, is_active: true, name: '搜索站点' })
     await renderDetail({ selectedSites: [91], sites: [site] })

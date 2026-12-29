@@ -72,6 +72,37 @@ async function confirm() {
 }
 
 describe('在线视频版本选择', () => {
+  it('在卡片和确认框标明特别篇，仅提交所选单集身份', async () => {
+    const submitted = vi.fn()
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        submitted(await request.json())
+        return apiJson(delivered)
+      }),
+    )
+    const episode = version('episode0001')
+    Object.assign(episode.resource, { type_id: 'demo.episode', media_type: '电视剧', season: 0, episodes: [3] })
+    const { rerender } = await renderResults()
+    await rerender({ items: [episode] })
+    expect(screen.getByText('S00 E03')).toBeVisible()
+    const dialog = await choose(0)
+    expect(dialog.getByText(/S00 E03/)).toBeVisible()
+    await fireEvent.click(dialog.getByRole('button', { name: '确认入库' }))
+    await waitFor(() =>
+      expect(submitted).toHaveBeenCalledWith({
+        type_id: 'demo.episode',
+        source_id: 'youtube',
+        resource_id: 'episode0001',
+        media_type: '电视剧',
+        media_id: '1396',
+        media_source: 'themoviedb',
+        season: 0,
+        episodes: [3],
+      }),
+    )
+    expect(await screen.findByText('已入库')).toBeVisible()
+  })
+
   it('同名版本分开确认，仅提交所选版本六个字段，切换列表或重排不串状态', async () => {
     const submitted = vi.fn()
     server.use(

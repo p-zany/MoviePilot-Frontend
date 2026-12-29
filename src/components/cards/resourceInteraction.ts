@@ -3,6 +3,7 @@ import type { ResourceContext } from '@/api/types'
 import {
   resourceDownloadSelection,
   resourceDuration,
+  resourceEpisode,
   resourceSourceName,
   resourceVersionKey,
 } from '@/utils/resourceDownload'
@@ -17,7 +18,8 @@ export function describeVersion(context: ResourceContext) {
     channel: typeof channel === 'string' ? channel : '',
     verified: resource.attributes?.verified === true,
     duration: resourceDuration(resource.duration_seconds),
-    movie: media_info?.title_year || media_info?.title,
+    episode: resourceEpisode(resource),
+    mediaTitle: media_info?.title_year || media_info?.title,
     title: resource.title,
     id: resource.resource_id,
     selection: resourceDownloadSelection(context),

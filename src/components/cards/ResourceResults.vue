@@ -88,7 +88,7 @@ async function submit() {
   pending.value = { key, controller }
   outcomes.value.delete(key)
   try {
-    // api 已解包宿主响应。缺少有效历史编号时不能把 HTTP 成功当作电影已入库。
+    // api 已解包宿主响应。缺少有效历史编号时不能把 HTTP 成功当作已入库。
     const result = await api.post<{ download_id?: unknown; requires_confirmation?: boolean }>(
       'download/resource',
       selection,
@@ -140,7 +140,8 @@ async function submit() {
         </div>
         <div class="num text-muted-foreground">{{ t('resource.online.version', { id: selected.id }) }}</div>
         <div class="mt-4 font-weight-medium num">
-          <span v-if="selected.movie">{{ selected.movie }} · </span>TMDb {{ selected.selection.media_id }}
+          <span v-if="selected.mediaTitle">{{ selected.mediaTitle }} · </span>
+          <span v-if="selected.episode">{{ selected.episode }} · </span>TMDb {{ selected.selection.media_id }}
         </div>
       </VCardText>
       <VDivider />

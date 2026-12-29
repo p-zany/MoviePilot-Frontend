@@ -1993,15 +1993,14 @@ export interface ResourceContext {
 /** 搜索结果保留原有种子上下文，进入种子业务逻辑前先分流扩展候选。 */
 export type SearchResultContext = Context | ResourceContext
 
-/** 原生电影下载只接受搜索结果中的六项身份，不能透传完整资源对象。 */
-export interface ResourceDownloadSelection {
+/** 只提交搜索身份，单集还必须带上季号和唯一的集号。 */
+export type ResourceDownloadSelection = {
   type_id: string
   source_id: string
   resource_id: string
   media_source: 'themoviedb'
-  media_type: '电影'
   media_id: string
-}
+} & ({ media_type: '电影' } | { media_type: '电视剧'; season: number; episodes: [number] })
 
 // 种子上下文，可能同时带有内置 BT 资源身份。
 export interface Context {

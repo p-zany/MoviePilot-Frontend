@@ -1,5 +1,5 @@
 import type { Context, ResourceContext, SearchResultContext } from '@/api/types'
-import { isResourceContext, resourceSourceName } from '@/utils/resourceDownload'
+import { isResourceContext, resourceEpisode, resourceSourceName } from '@/utils/resourceDownload'
 import { getTorrentTitle, isMusicResource, isUnconfirmedResource } from '@/utils/torrent'
 import { cloneDeepWith } from 'lodash-es'
 import { useI18n } from 'vue-i18n'
@@ -129,6 +129,7 @@ export function useTorrentFilter() {
   // 在线结果仅使用来源明确声明的字段，不从目标影片的 meta_info 推断版本或促销等信息。
   const onlineGetters: Record<string, (data: ResourceContext) => string | null | undefined> = {
     resourceType: () => onlineLabel,
+    season: data => resourceEpisode(data.resource),
     site: data => resourceSourceName(data.resource),
     resolution: data => data.resource.resolution,
   }

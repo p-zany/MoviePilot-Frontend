@@ -12,7 +12,7 @@ const { t } = useI18n()
 const lookup = inject(resourceCardKey)
 const state = computed(() => lookup?.(resourceVersionKey(props.item)))
 const version = computed(() => state.value?.version)
-const title = computed(() => props.item.media_info?.title || version.value?.movie || version.value?.title)
+const title = computed(() => props.item.media_info?.title || version.value?.mediaTitle || version.value?.title)
 </script>
 
 <template>
@@ -29,6 +29,7 @@ const title = computed(() => props.item.media_info?.title || version.value?.movi
       <div class="version__details py-3" :class="viewType === 'card' ? 'px-5' : 'pr-3 pr-md-4'">
         <div class="d-flex align-center flex-wrap gap-2 mb-2">
           <h3 class="text-h6 font-weight-semibold">{{ title }}</h3>
+          <span v-if="version.episode" class="num text-mp-body font-weight-semibold">{{ version.episode }}</span>
           <VChip color="info" size="x-small" variant="tonal" class="rounded-sm">
             {{ t('resource.online.title') }}
           </VChip>
