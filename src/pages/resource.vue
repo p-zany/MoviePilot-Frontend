@@ -15,7 +15,10 @@ import type {
 } from '@/api/types'
 import { formatResourceEpisode, isResourceContext, resourceVersionKey } from '@/utils/resourceDownload'
 import ResourceResults from '@/components/cards/ResourceResults.vue'
-import OnlineResourceCard from '@/components/cards/OnlineResourceCard.vue'
+import OnlineResourceGroup from '@/components/cards/OnlineResourceGroup.vue'
+import ResourceDisplayOptions from '@/components/filter/ResourceDisplayOptions.vue'
+import { groupResources, resourceAuthorKey, resourcePlaylists } from '@/utils/resourceGroups'
+import { useResourceAuthors } from '@/composables/useResourceAuthors'
 import TorrentCard from '@/components/cards/TorrentCard.vue'
 import TorrentItem from '@/components/cards/TorrentItem.vue'
 import SubtitleCard from '@/components/cards/SubtitleCard.vue'
@@ -382,12 +385,44 @@ function matchesMusicMode(context: Context) {
   )
 }
 
+// 仅在呈现层折叠同一季的频道，播放列表跨作者时平铺所有实际命中的视频。
+const sourceOrder = ref(false)
+const authorVideoCount = ref(0)
+const playlist = ref('')
+const online = computed(() =>
+  groupResources(
+    torrentFilter.filteredResources.value,
+    sourceOrder.value,
+    Boolean(playlist.value),
+    Boolean(episodeTarget.value),
+  ),
+)
+watch(
+  resourceBatch,
+  () => {
+    authorVideoCount.value = 0
+    sourceOrder.value = false
+    playlist.value = ''
+  },
+  { flush: 'sync' },
+)
+watch(playlist, () => applyFilter())
+useResourceAuthors(
+  resourceItems,
+  resourceBatch,
+  computed(() => searchPending.value || showingAiResults.value),
+  added => {
+    authorVideoCount.value += added
+    applyFilter(true)
+  },
+)
+
 // 仅在展示层混排，保留种子的分组和原始推荐索引。
 const visibleRowDataList = computed(() =>
-  torrentFilter.mergeResults(filteredRowDataList.value.filter(matchesMusicMode)),
+  torrentFilter.mergeResults(filteredRowDataList.value.filter(matchesMusicMode), online.value.heads),
 )
 const visibleCardDataList = computed(() =>
-  torrentFilter.mergeResults(filteredCardDataList.value.filter(matchesMusicMode)),
+  torrentFilter.mergeResults(filteredCardDataList.value.filter(matchesMusicMode), online.value.heads),
 )
 const hasVisibleMusicResults = computed(() =>
   viewType.value === 'row' ? visibleRowDataList.value.length > 0 : visibleCardDataList.value.length > 0,
@@ -557,11 +592,17 @@ watch([() => torrentFilter.sortField.value, () => torrentFilter.sortType.value],
 function applyFilter(append: boolean = false) {
   if (isSubtitleSearch.value) return
 
-  const online = showingAiResults.value ? [] : resourceItems.value
+  const selectedList = playlist.value && !showingAiResults.value
+  const torrents = selectedList ? [] : rawDataList.value
+  const resources = showingAiResults.value
+    ? []
+    : selectedList
+      ? resourceItems.value.filter(item => resourcePlaylists(item).some(list => list.key === playlist.value))
+      : resourceItems.value
   if (viewType.value === 'row') {
-    filteredRowDataList.value = torrentFilter.filterRowData(rawDataList.value, append, online)
+    filteredRowDataList.value = torrentFilter.filterRowData(torrents, append, resources)
   } else {
-    filteredCardDataList.value = torrentFilter.filterCardData(rawDataList.value, append, online)
+    filteredCardDataList.value = torrentFilter.filterCardData(torrents, append, resources)
   }
 }
 
@@ -582,6 +623,7 @@ function handleClearFilter(key: string) {
 
 // 处理清除所有筛选
 function handleClearAllFilters() {
+  playlist.value = ''
   torrentFilter.clearAllFilters()
 }
 
@@ -955,7 +997,7 @@ function applyFinalSubtitleStreamResults(items: SubtitleInfo[]) {
 
 // 在线版本按身份复用，重复的种子记录按位置分别渲染。
 function getSearchResultKey(item: SearchResultContext, index: number) {
-  if (isResourceContext(item)) return resourceVersionKey(item)
+  if (isResourceContext(item)) return (!playlist.value && resourceAuthorKey(item)) || resourceVersionKey(item)
   const key =
     item.torrent_info?.page_url ||
     item.torrent_info?.enclosure ||
@@ -1270,6 +1312,11 @@ async function fetchData(options: { force?: boolean; params?: SearchParams; sile
         setSubtitleStreamResults((results || []) as SubtitleInfo[])
       } else {
         setStreamResults((results || []) as SearchResultContext[])
+        // 最近搜索只保存首轮结果和频道补充项，诊断始终是首轮快照。
+        if (searchDiagnostics.value && resourceItems.value.some(resourceAuthorKey)) {
+          const retained = searchDiagnostics.value.stage_counts.retained
+          authorVideoCount.value = Math.max(0, rawDataList.value.length + resourceItems.value.length - retained)
+        }
       }
     } else if (silentRefresh) {
       // keep-alive 重新进入时后台刷新，旧结果继续显示，等新结果完整返回后一次性替换。
@@ -1969,6 +2016,7 @@ useNativePageHeader({
     <SearchDiagnosticsPanel
       v-if="isRefreshed && !progressActive && !loadingNextPage && !isSubtitleSearch && searchDiagnostics"
       :diagnostics="searchDiagnostics"
+      :author-video-count="authorVideoCount"
     />
 
     <VAlert
@@ -1995,6 +2043,12 @@ useNativePageHeader({
           <VTab value="candidate">{{ t('torrent.musicMatch.candidate') }}</VTab>
         </VTabs>
       </div>
+      <ResourceDisplayOptions
+        v-if="hasResourceItems && !progressActive && !showingAiResults"
+        :items="resourceItems"
+        v-model:source-order="sourceOrder"
+        v-model:playlist="playlist"
+      />
       <!-- 筛选栏 -->
       <TorrentFilterBar
         v-if="hasData && !progressActive && !isSubtitleSearch"
@@ -2072,7 +2126,13 @@ useNativePageHeader({
               :estimated-item-height="400"
             >
               <template #default="{ item }">
-                <OnlineResourceCard v-if="isResourceContext(item)" :item="item" view-type="card" />
+                <OnlineResourceGroup
+                  v-if="isResourceContext(item)"
+                  :item="item"
+                  view-type="card"
+                  :group="online.groups.get(resourceAuthorKey(item))"
+                  :single="Boolean(episodeTarget)"
+                />
                 <TorrentCard
                   v-else
                   :torrent="item"
@@ -2187,7 +2247,13 @@ useNativePageHeader({
                             : item !== visibleRowDataList[visibleRowDataList.length - 1],
                       }"
                     >
-                      <OnlineResourceCard v-if="isResourceContext(item)" :item="item" view-type="row" />
+                      <OnlineResourceGroup
+                        v-if="isResourceContext(item)"
+                        :item="item"
+                        view-type="row"
+                        :group="online.groups.get(resourceAuthorKey(item))"
+                        :single="Boolean(episodeTarget)"
+                      />
                       <TorrentItem
                         v-else
                         :torrent="item"

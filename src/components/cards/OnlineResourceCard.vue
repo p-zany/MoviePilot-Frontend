@@ -5,9 +5,10 @@ import { VCard } from 'vuetify/components'
 import type { ResourceContext } from '@/api/types'
 import { resourceVersionKey } from '@/utils/resourceDownload'
 import { resourceCardKey } from './resourceInteraction'
+import ResourceLinks from './ResourceLinks.vue'
 
 /** 卡片和行共享内容，列表模式沿用外层面板材质。 */
-const props = defineProps<{ item: ResourceContext; viewType: 'row' | 'card' }>()
+const props = defineProps<{ item: ResourceContext; viewType: 'row' | 'card'; grouped?: boolean }>()
 const { t } = useI18n()
 const lookup = inject(resourceCardKey)
 const state = computed(() => lookup?.(resourceVersionKey(props.item)))
@@ -18,7 +19,7 @@ const failedImage = ref<string>()
 </script>
 
 <template>
-  <article v-if="version && state" class="online-resource h-full">
+  <article v-if="version && state" class="online-resource" :class="{ 'h-full': !grouped }">
     <component
       :is="viewType === 'card' ? VCard : 'div'"
       class="version h-full"
@@ -38,6 +39,14 @@ const failedImage = ref<string>()
           <span v-if="version.episode" class="num text-mp-body font-weight-semibold text-no-wrap">
             {{ version.warning ? t('resource.online.target', { episode: version.episode }) : version.episode }}
           </span>
+          <VChip
+            v-if="version.level"
+            :color="version.level === 'high' ? 'success' : version.level === 'possible' ? 'info' : 'warning'"
+            size="x-small"
+            variant="tonal"
+            class="rounded-sm"
+            >{{ t('resource.online.level.' + version.level) }}</VChip
+          >
           <VChip color="info" size="x-small" variant="tonal" class="rounded-sm">
             {{ t('resource.online.title') }}
           </VChip>
@@ -57,7 +66,7 @@ const failedImage = ref<string>()
             {{ version.title }}
           </span>
           <span v-if="version.warning" class="version__warning">
-            <strong>{{ t('resource.online.checkMatch') }}</strong> {{ version.warning }}
+            <strong v-if="!version.viewOnly">{{ t('resource.online.checkMatch') }}</strong> {{ version.warning }}
           </span>
           <span class="version__meta">
             <span class="font-weight-semibold text-foreground">{{ version.source }}</span>
@@ -83,6 +92,7 @@ const failedImage = ref<string>()
           {{ state.outcome === 'denied' ? t('resource.online.denied') : t('resource.online.failed') }}
         </span>
       </component>
+      <ResourceLinks v-if="!grouped" :items="[item]" />
       <VCardActions class="version__action pa-2" aria-live="polite">
         <a
           v-if="version.pageUrl"
@@ -95,8 +105,12 @@ const failedImage = ref<string>()
           {{ t('resource.online.viewOriginal') }}
           <VIcon icon="mdi-open-in-new" size="var(--mp-icon-sm)" />
         </a>
-        <span v-if="!version.selection">{{
-          t(version.warning && !version.episode ? 'resource.online.viewOnly' : 'resource.online.unavailable')
+        <span v-if="!version.selection && !version.choices.length">{{
+          t(
+            version.viewOnly || (version.warning && !version.episode)
+              ? 'resource.online.viewOnly'
+              : 'resource.online.unavailable',
+          )
         }}</span>
         <span v-else-if="state.outcome === 'success'" class="version__complete">
           <VIcon icon="mdi-check-circle-outline" size="var(--mp-icon-sm)" />
@@ -114,7 +128,7 @@ const failedImage = ref<string>()
           :prepend-icon="state.outcome === 'failed' ? 'mdi-refresh' : 'mdi-playlist-plus'"
           @click="state.openConfirmation"
         >
-          {{ action }}
+          {{ version.choices.length ? t('resource.online.chooseEpisode') : action }}
           <template #loader>
             <VProgressCircular indeterminate width="2" size="small" :aria-label="t('resource.online.pending')" />
           </template>
@@ -132,7 +146,7 @@ const failedImage = ref<string>()
 .version {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 1fr auto;
+  grid-template-rows: 1fr auto auto;
   overflow-wrap: anywhere;
 }
 
@@ -254,7 +268,17 @@ button.version__body:focus-visible {
 @container (min-width: 40rem) {
   .version--row {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto;
+    grid-template-rows: 1fr auto;
+  }
+
+  .version--row :deep(.resource-links) {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .version--row .version__action {
+    grid-row: 1 / 3;
+    grid-column: 2;
   }
 
   .version--row .version__body {

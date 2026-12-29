@@ -43,7 +43,11 @@ describe('扩展资源身份和操作', () => {
   })
 
   it('只接受无凭据的公开 HTTPS 定位地址，拒绝浏览器会规范化的危险输入', () => {
-    for (const url of ['https://video.example/watch?v=clip-1', 'https://img.example/ab/thumb.jpg?w=320&h=180']) {
+    for (const url of [
+      'https://video.example/watch?v=clip-1',
+      'https://video.example/playlist?list=list_1',
+      'https://img.example/ab/thumb.jpg?w=320&h=180',
+    ]) {
       expect(resourceDisplayUrl(url)).toBe(url)
     }
     for (const url of [
@@ -74,6 +78,8 @@ describe('扩展资源身份和操作', () => {
       'https://video.example/strm/id',
       'https://video.example/API-Key/id',
       'https://video.example/?id=1&ID=2',
+      'https://video.example/?list=A&list=B',
+      'https://video.example/?list=A&sig=B',
       'https://video.example/?id=1&&w=2',
       'https://video.example/?id=1&',
       'https://video.example/?v=clip&token=abc',
@@ -158,7 +164,7 @@ describe('扩展资源身份和操作', () => {
   it('缺少下载能力、电影混入季集或媒体身份错误时拒绝提交', () => {
     for (const patch of [
       { can_download: undefined },
-      { match_warning: '电影无核对目标' },
+      { view_only: true, match_warning: '片段' },
       { can_download: false },
       { season: 0 },
       { episodes: [1] },
@@ -171,6 +177,40 @@ describe('扩展资源身份和操作', () => {
       expect(resourceDownloadSelection({ resource: { ...candidate.resource, ...patch } })).toBeNull()
     }
     expect(resourceDownloadSelection({ ...candidate, media_info_is_target: false })).toBeNull()
+  })
+
+  it('仅能从未知单集的本季备选中确认，不能覆盖已知集或电影', () => {
+    const unknown = {
+      ...candidate.resource,
+      media_type: '电视剧',
+      season: 0,
+      episodes: [],
+      episode_choices: [2, 4],
+      match_warning: '待核对',
+    }
+    expect(resourceDownloadSelection({ resource: unknown })).toBeNull()
+    expect(resourceDownloadSelection({ resource: unknown }, 2)).toEqual({
+      ...identity,
+      media_type: '电视剧',
+      season: 0,
+      episodes: [2],
+    })
+    for (const choice of [0, 1, 1.5, 3, -2]) expect(resourceDownloadSelection({ resource: unknown }, choice)).toBeNull()
+    for (const patch of [
+      { view_only: true },
+      { can_download: false },
+      { episodes: [1] },
+      { episodes: [1, 2] },
+      { episode_choices: [2, 0] },
+      { match_warning: null },
+      { season: -1 },
+    ]) {
+      expect(resourceDownloadSelection({ resource: { ...unknown, ...patch } }, 2)).toBeNull()
+    }
+    expect(resourceDownloadSelection(candidate, 2)).toBeNull()
+    expect(resourceDownloadSelection({ resource: { ...candidate.resource, match_warning: '年份可能有误' } })).toEqual(
+      identity,
+    )
   })
 
   it('展示真实时长，区分短视频、长片和未知时长', () => {

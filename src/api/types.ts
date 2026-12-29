@@ -1961,6 +1961,13 @@ export interface MetaInfo {
   apply_words: string[]
 }
 
+/** 列表归属由资源来源提供，不使用列表拥有者代替视频作者。 */
+export interface ResourcePlaylist {
+  id: string
+  title: string
+  page_url?: string | null
+}
+
 /** 宿主检索的一条资源。同一媒体可有多个来源，每个来源内按资源编号区分版本。 */
 export interface SearchResource {
   type_id: string
@@ -1979,8 +1986,19 @@ export interface SearchResource {
   media_id?: string | null
   season?: number | null
   episodes?: number[]
-  /** 有疑点时季集只代表提议的入库目标。无单集目标的候选只能查看。 */
+  /** 匹配等级与平台原始顺序仅用于排序展示。 */
+  match_level?: 'high' | 'possible' | 'low' | null
+  source_order?: number | null
+  /** 有疑点的电影或单集均需核对。仅允许从宿主返回的本季集号中指定未知集。 */
   match_warning?: string | null
+  episode_choices?: number[]
+  view_only?: boolean
+  /** 频道以来源内稳定 ID 区分。仅注册此能力的来源可在本人当前搜索内继续查询。 */
+  author_id?: string | null
+  author_name?: string | null
+  author_url?: string | null
+  playlists?: ResourcePlaylist[]
+  can_expand?: boolean
   /** 只反映搜索当时的交付能力，下载时宿主仍会验证账号、最近一次搜索与注册批次。 */
   can_download?: boolean
   registration_id?: string

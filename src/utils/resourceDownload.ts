@@ -15,7 +15,7 @@ export function resourceSourceName({ source_id, source_name }: SearchResource): 
 // 对齐宿主公开链接的路径和查询参数约定，不将播放器、下载入口或票据当作展示地址。
 const privateSegment =
   /^(?:\.{1,2}|play|playback|videoplayback|stream|download|strm|token|ticket|passkey|signature|sig|secret|auth|authorization|cookie|password|api[_-]?key|access[_-]?token|credential|.*\.(?:strm|m3u8?|mpd|mp4|mkv|webm|ts|torrent))$/i
-const displayParam = /^(id|v|video_id|item_id|clip_id|w|h|width|height)=[a-z0-9._~-]+$/
+const displayParam = /^(id|v|list|video_id|item_id|clip_id|w|h|width|height)=[a-z0-9._~-]+$/
 
 function validDisplayQuery(query: string) {
   const seen = new Set<string>()
@@ -114,12 +114,30 @@ export function resourceEpisode(resource: SearchResource): string {
   return isSingleEpisode(resource) ? formatResourceEpisode(resource.season, resource.episodes[0]) : ''
 }
 
-/** 仅对宿主允许交付的单部电影或单集生成请求。按白名单逐项复制，忽略所有展示属性。 */
-export function resourceDownloadSelection(context: ResourceContext): ResourceDownloadSelection | null {
+/** 未声明集号时仅允许宿主明确列出的正整数，不从标题或查询参数猜测。 */
+export function resourceEpisodeChoices({ resource }: ResourceContext): number[] {
+  const { media_type, season, episodes, episode_choices, match_warning } = resource
+  if (
+    media_type !== '电视剧' ||
+    season == null ||
+    !Number.isSafeInteger(season) ||
+    season < 0 ||
+    (episodes != null && (!Array.isArray(episodes) || episodes.length)) ||
+    !nonempty(match_warning) ||
+    !Array.isArray(episode_choices) ||
+    !episode_choices.every(number => Number.isSafeInteger(number) && number > 0)
+  )
+    return []
+  return [...new Set(episode_choices)]
+}
+
+/** 只复制宿主允许的单部电影或单集身份；有明确集号时禁止覆盖。 */
+export function resourceDownloadSelection(context: ResourceContext, choice?: number): ResourceDownloadSelection | null {
   if (!isResourceContext(context) || context.media_info_is_target === false) return null
   const { type_id, source_id, resource_id, media_source, media_type, media_id, season, episodes, can_download } =
     context.resource
   if (
+    context.resource.view_only ||
     can_download !== true ||
     media_source !== 'themoviedb' ||
     typeof media_id !== 'string' ||
@@ -129,13 +147,12 @@ export function resourceDownloadSelection(context: ResourceContext): ResourceDow
     resource_id.length > 256
   )
     return null
-  // 需要核对的候选只能按宿主明确给出的唯一单集提交，拒绝异常提示与电影。
-  if (
-    context.resource.match_warning != null &&
-    (!nonempty(context.resource.match_warning) || !isSingleEpisode(context.resource))
-  )
-    return null
+  if (context.resource.match_warning != null && !nonempty(context.resource.match_warning)) return null
   const identity = { type_id, source_id, resource_id, media_source: 'themoviedb', media_id } as const
+  if (choice !== undefined) {
+    if (season == null || !resourceEpisodeChoices(context).includes(choice)) return null
+    return { ...identity, media_type: '电视剧', season, episodes: [choice] }
+  }
   if (isSingleEpisode(context.resource)) {
     return {
       ...identity,

@@ -26,10 +26,26 @@ const versions = computed(
 
 const selectedKey = ref<string>()
 const selected = computed(() => (selectedKey.value ? versions.value.get(selectedKey.value) : undefined))
+const choice = ref<number>()
+const target = computed(() => {
+  const version = selected.value
+  if (!version?.choices.length) return version?.episode
+  return version.choices.find(option => option.value === choice.value)?.title
+})
+const selection = computed(() =>
+  choice.value === undefined ? selected.value?.selection : selected.value?.choose(choice.value),
+)
+watch(
+  [selectedKey, () => selected.value?.choices.map(item => item.value).join(',')],
+  () => {
+    choice.value = undefined
+  },
+  { flush: 'sync' },
+)
 // 核对只对当前弹框的这一条候选和疑点有效，取消、重开或提示更新后必须重新勾选。
 const matchChecked = ref(false)
 watch(
-  [selectedKey, () => selected.value?.warning],
+  [selectedKey, choice, () => selected.value?.warning],
   () => {
     matchChecked.value = false
   },
@@ -39,9 +55,14 @@ const needsCheck = computed(() => Boolean(selected.value?.warning) && !matchChec
 const pending = shallowRef<{ key: string; controller: AbortController }>()
 const outcomes = ref(new Map<string, ResourceOutcome>())
 
+function isActionable(key: string) {
+  const version = versions.value.get(key)
+  return Boolean(version?.selection || version?.choices.length)
+}
+
 // 主体和操作按钮共享同一权限判断，已入库的版本不能再次确认。
 function canImport(key: string) {
-  return canSubmit.value && outcomes.value.get(key) !== 'success' && Boolean(versions.value.get(key)?.selection)
+  return canSubmit.value && outcomes.value.get(key) !== 'success' && isActionable(key)
 }
 
 provide(resourceCardKey, key => {
@@ -64,11 +85,11 @@ function resetInteraction() {
 }
 
 // 搜索会话由父页面按批次重建；续页和切换视图保留已有回执，移除的版本不能继续提交。
-watch(versions, items => {
-  if (selectedKey.value && !items.get(selectedKey.value)?.selection) selectedKey.value = undefined
-  if (pending.value && !items.get(pending.value.key)?.selection) resetInteraction()
+watch(versions, () => {
+  if (selectedKey.value && !isActionable(selectedKey.value)) selectedKey.value = undefined
+  if (pending.value && !isActionable(pending.value.key)) resetInteraction()
   for (const key of outcomes.value.keys()) {
-    if (!items.get(key)?.selection) outcomes.value.delete(key)
+    if (!isActionable(key)) outcomes.value.delete(key)
   }
 })
 watch(
@@ -94,9 +115,10 @@ function openConfirmation(key: string) {
 
 async function submit() {
   const version = selected.value
-  if (!version?.selection || !canImport(version.key) || props.busy || pending.value || needsCheck.value) return
+  const identity = selection.value
+  if (!version || !identity || !canImport(version.key) || props.busy || pending.value || needsCheck.value) return
   selectedKey.value = undefined
-  const { key, selection } = version
+  const { key } = version
 
   const controller = new AbortController()
   pending.value = { key, controller }
@@ -105,7 +127,7 @@ async function submit() {
     // api 已解包宿主响应。缺少有效历史编号时不能把 HTTP 成功当作已入库。
     const result = await api.post<{ download_id?: unknown; requires_confirmation?: boolean }>(
       'download/resource',
-      version.warning ? { ...selection, confirm_match: true } : selection,
+      version.warning ? { ...identity, confirm_match: true } : identity,
       {
         feedback: 'silent',
         signal: controller.signal,
@@ -139,7 +161,7 @@ async function submit() {
     :aria-label="t('resource.online.download')"
     @update:model-value="visible => !visible && (selectedKey = undefined)"
   >
-    <VCard v-if="selected?.selection">
+    <VCard v-if="selected">
       <VCardItem class="py-2">
         <VCardTitle>{{ t('resource.online.download') }}</VCardTitle>
         <template #append>
@@ -159,7 +181,7 @@ async function submit() {
             <span v-if="selected.episode" class="text-no-wrap">
               {{ selected.warning ? t('resource.online.target', { episode: selected.episode }) : selected.episode }}
             </span>
-            <span class="text-muted-foreground text-no-wrap">TMDb {{ selected.selection.media_id }}</span>
+            <span class="text-muted-foreground text-no-wrap">TMDb {{ selected.mediaId }}</span>
           </div>
         </div>
         <template v-if="selected.warning">
@@ -176,13 +198,29 @@ async function submit() {
             {{ t('resource.online.viewOriginal') }}
             <VIcon icon="mdi-open-in-new" size="var(--mp-icon-sm)" />
           </a>
+          <VSelect
+            v-if="selected.choices.length"
+            v-model="choice"
+            :items="selected.choices"
+            :menu-props="{ activatorProps: { 'aria-label': t('resource.online.episodeTarget') } }"
+            :label="t('resource.online.episodeTarget')"
+            class="mt-4"
+            :mobile-layout="false"
+            density="compact"
+            hide-details
+          />
           <VCheckbox
             v-model="matchChecked"
+            :disabled="!selection"
             class="mt-2"
             :mobile-layout="false"
             density="compact"
             hide-details
-            :label="t('resource.online.matchChecked', { episode: selected.episode.replace(' ', '\u00a0') })"
+            :label="
+              target
+                ? t('resource.online.matchChecked', { episode: target.replace(' ', '\u00a0') })
+                : t(selected.choices.length ? 'resource.online.episodeChecked' : 'resource.online.movieChecked')
+            "
           />
         </template>
       </VCardText>
@@ -193,7 +231,7 @@ async function submit() {
         <VBtn
           color="primary"
           variant="flat"
-          :disabled="busy || Boolean(pending) || !canSubmit || needsCheck"
+          :disabled="busy || Boolean(pending) || !canSubmit || !selection || needsCheck"
           @click="submit"
         >
           {{ t('resource.online.confirm') }}

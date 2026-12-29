@@ -233,6 +233,91 @@ describe('在线视频版本选择', () => {
     })
   })
 
+  it('电影有疑点时勾选核对后只追加确认标记，明确冲突的同名版本仅供查看', async () => {
+    const submitted = vi.fn()
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        submitted(await request.json())
+        return apiJson(delivered)
+      }),
+    )
+    const movie = version('cut')
+    Object.assign(movie.resource, { match_level: 'possible', match_warning: '年份不同' })
+    const { rerender } = await renderResults()
+    await rerender({ items: [movie, { resource: { ...movie.resource, resource_id: 'clip', view_only: true } }] })
+    expect(screen.getAllByText('可能匹配')).toHaveLength(2)
+    const rejected = within(screen.getAllByRole('article')[1])
+    expect(rejected.getByText('仅供查看')).toBeVisible()
+    expect(rejected.queryByRole('button')).toBeNull()
+    const dialog = await choose(0)
+    const submit = dialog.getByRole('button', { name: '确认入库' })
+    expect(submit).toBeDisabled()
+    await fireEvent.click(dialog.getByRole('checkbox', { name: /核对.*电影/ }))
+    await fireEvent.click(submit)
+    expect(await screen.findByText('已入库')).toBeVisible()
+    expect(submitted).toHaveBeenCalledExactlyOnceWith({
+      type_id: 'youtube.video',
+      source_id: 'youtube',
+      resource_id: 'cut',
+      media_source: 'themoviedb',
+      media_type: '电影',
+      media_id: '1396',
+      confirm_match: true,
+    })
+  })
+
+  it('未知集号需在确认框选择真实集号，再核对指定目标；改选重置核对', async () => {
+    const submitted = vi.fn()
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        submitted(await request.json())
+        return apiJson(delivered)
+      }),
+    )
+    const episode = version('unknown')
+    Object.assign(episode.resource, {
+      media_type: '电视剧',
+      season: 0,
+      episodes: [],
+      episode_choices: [2, 4],
+      match_warning: '未提供集号',
+    })
+    const { rerender } = await renderResults()
+    await rerender({ items: [episode] })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '选集入库' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const check = dialog.getByRole('checkbox')
+    const submit = dialog.getByRole('button', { name: '确认入库' })
+    expect(check).toBeDisabled()
+    expect(submit).toBeDisabled()
+    for (const label of ['S00 E02', 'S00 E04']) {
+      await user.click(dialog.getByRole('combobox', { name: /目标集号/ }))
+      const option = await screen.findByRole('option', { name: label })
+      expect(screen.queryByRole('option', { name: 'S00 E03' })).toBeNull()
+      await user.click(option)
+      expect(check).not.toBeChecked()
+      expect(submit).toBeDisabled()
+      await user.click(check)
+      expect(submit).toBeEnabled()
+    }
+    expect(submitted).not.toHaveBeenCalled()
+    await user.click(submit)
+    expect(await screen.findByText('已入库')).toBeVisible()
+    expect(submitted).toHaveBeenCalledExactlyOnceWith({
+      type_id: 'youtube.video',
+      source_id: 'youtube',
+      resource_id: 'unknown',
+      media_source: 'themoviedb',
+      media_type: '电视剧',
+      media_id: '1396',
+      season: 0,
+      episodes: [4],
+      confirm_match: true,
+    })
+    expect(episode.resource.episodes).toEqual([])
+  })
+
   it('不能从查询目标补齐未知集号，保留只读提示与独立链接', async () => {
     const item = version('unknown', false)
     Object.assign(item.resource, { media_type: '电视剧', match_warning: '标题未注明季集' })

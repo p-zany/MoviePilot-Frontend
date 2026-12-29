@@ -402,8 +402,7 @@ export function useTorrentFilter() {
   }
 
   /** 默认按两类结果各自顺序交替展示，站点排序时共用来源名，缺少种子排序字段的在线结果放在末尾。 */
-  function mergeResults<T extends Context>(torrents: T[]): (T | ResourceContext)[] {
-    const online = filteredResources.value
+  function mergeResults<T extends Context>(torrents: T[], online = filteredResources.value): (T | ResourceContext)[] {
     if (!online.length) return torrents
     const count = Math.min(torrents.length, initialTorrentCount.value)
     let merged: (T | ResourceContext)[]

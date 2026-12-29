@@ -5,6 +5,8 @@ import {
   resourceDownloadSelection,
   resourceDuration,
   resourceEpisode,
+  resourceEpisodeChoices,
+  formatResourceEpisode,
   resourceSourceName,
   resourceVersionKey,
 } from '@/utils/resourceDownload'
@@ -12,7 +14,9 @@ import {
 /** 仅呈现公开属性，卡片和确认弹窗共用同一份版本信息。 */
 export function describeVersion(context: ResourceContext) {
   const { resource, media_info } = context
-  const channel = resource.attributes?.channel
+  const channel = resource.author_name || resource.attributes?.channel
+  const choices = resourceEpisodeChoices(context)
+  const canChoose = choices.length > 0 && Boolean(resourceDownloadSelection(context, choices[0]))
   return {
     key: resourceVersionKey(context),
     source: resourceSourceName(resource),
@@ -27,7 +31,12 @@ export function describeVersion(context: ResourceContext) {
     mediaTitle: media_info?.title_year || media_info?.title,
     title: resource.title,
     id: resource.resource_id,
+    mediaId: resource.media_id,
     selection: resourceDownloadSelection(context),
+    level: resource.match_level,
+    viewOnly: resource.view_only,
+    choices: canChoose ? choices.map(value => ({ value, title: formatResourceEpisode(resource.season!, value) })) : [],
+    choose: (choice: number) => resourceDownloadSelection(context, choice),
   }
 }
 
