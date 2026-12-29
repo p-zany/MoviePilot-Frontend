@@ -1,18 +1,16 @@
 <script setup lang="ts">
 import type { ResourceContext } from '@/api/types'
 import { resourceDisplayUrl } from '@/utils/resourceDownload'
-import { playlistOptions, resourcePlaylists } from '@/utils/resourceGroups'
+import { playlistOptions } from '@/utils/resourceGroups'
 import { useI18n } from 'vue-i18n'
 
 /** 列表按来源及列表 ID 去重，频道链接只取视频发布者。 */
-const props = defineProps<{ items: ResourceContext[]; compact?: boolean }>()
+const props = defineProps<{ items: ResourceContext[]; compact?: boolean; channel?: boolean }>()
 const { t } = useI18n()
-const author = computed(() => props.items.map(item => resourceDisplayUrl(item.resource.author_url)).find(Boolean))
-const lists = computed(() =>
-  (props.items.length === 1 ? resourcePlaylists(props.items[0]) : playlistOptions(props.items)).filter(
-    list => list.url,
-  ),
+const author = computed(
+  () => props.channel && props.items.map(item => resourceDisplayUrl(item.resource.author_url)).find(Boolean),
 )
+const lists = computed(() => playlistOptions(props.items).filter(list => list.url))
 </script>
 
 <template>

@@ -1986,6 +1986,8 @@ export interface SearchResource {
   media_id?: string | null
   season?: number | null
   episodes?: number[]
+  /** 当前季分集资料的实际条数，仅用于展示覆盖情况，不能用作选集或入库依据。 */
+  season_episode_count?: number | null
   /** 匹配等级与平台原始顺序仅用于排序展示。 */
   match_level?: 'high' | 'possible' | 'low' | null
   source_order?: number | null

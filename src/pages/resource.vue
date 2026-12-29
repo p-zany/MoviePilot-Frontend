@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { toRaw } from 'vue'
 import type { LocationQuery } from 'vue-router'
 import ResourceSearchEmptyState from '@/components/states/ResourceSearchEmptyState.vue'
 import SearchDiagnosticsPanel from '@/components/states/SearchDiagnosticsPanel.vue'
@@ -17,7 +18,7 @@ import { formatResourceEpisode, isResourceContext, resourceVersionKey } from '@/
 import ResourceResults from '@/components/cards/ResourceResults.vue'
 import OnlineResourceGroup from '@/components/cards/OnlineResourceGroup.vue'
 import ResourceDisplayOptions from '@/components/filter/ResourceDisplayOptions.vue'
-import { groupResources, resourceAuthorKey, resourcePlaylists } from '@/utils/resourceGroups'
+import { groupResources, resourceAuthorKey, resourcePlaylists, type ResourceView } from '@/utils/resourceGroups'
 import { useResourceAuthors } from '@/composables/useResourceAuthors'
 import TorrentCard from '@/components/cards/TorrentCard.vue'
 import TorrentItem from '@/components/cards/TorrentItem.vue'
@@ -385,24 +386,47 @@ function matchesMusicMode(context: Context) {
   )
 }
 
-// 仅在呈现层折叠同一季的频道，播放列表跨作者时平铺所有实际命中的视频。
+// 先应用本页筛选，再隐藏低匹配、分组。保留完整的候选和回执，切换时无需重新搜索。
 const sourceOrder = ref(false)
 const authorVideoCount = ref(0)
 const playlist = ref('')
+const resourceView = ref<ResourceView>('channel')
+const showLow = ref(false)
+// 列表菜单也遵循当前站点、季集和匹配度筛选，但不受所选列表本身限制。
+const visibleAcrossLists = computed(() =>
+  showLow.value
+    ? torrentFilter.filteredResources.value
+    : torrentFilter.filteredResources.value.filter(item => item.resource.match_level !== 'low'),
+)
+const inSelectedList = (item: ResourceContext) =>
+  !playlist.value || resourcePlaylists(item).some(list => list.key === playlist.value)
+const lowCount = computed(
+  () =>
+    torrentFilter.filteredResources.value.filter(item => item.resource.match_level === 'low' && inSelectedList(item))
+      .length,
+)
+const visibleResources = computed(() => visibleAcrossLists.value.filter(inSelectedList))
 const online = computed(() =>
   groupResources(
-    torrentFilter.filteredResources.value,
+    visibleResources.value,
     sourceOrder.value,
-    Boolean(playlist.value),
+    playlist.value ? 'videos' : resourceView.value,
     Boolean(episodeTarget.value),
   ),
 )
+// 虚拟网格可能为行对象添加响应式代理，按展示行原对象找到对应频道或列表。
+const groupFor = (item: ResourceContext) => online.value.groups.get(toRaw(item))
+watch(resourceView, () => {
+  playlist.value = ''
+})
 watch(
   resourceBatch,
   () => {
     authorVideoCount.value = 0
     sourceOrder.value = false
     playlist.value = ''
+    resourceView.value = 'channel'
+    showLow.value = false
   },
   { flush: 'sync' },
 )
@@ -516,7 +540,7 @@ const displayResourceCount = computed(() =>
     : isSubtitleSearch.value
       ? rawSubtitleDataList.value.length
       : musicResultMode.value === 'all'
-        ? torrentFilter.totalFilteredCount.value
+        ? torrentFilter.getFilteredIndices().length + visibleResources.value.length
         : viewType.value === 'row'
           ? visibleRowDataList.value.length
           : visibleCardDataList.value.reduce(
@@ -594,11 +618,7 @@ function applyFilter(append: boolean = false) {
 
   const selectedList = playlist.value && !showingAiResults.value
   const torrents = selectedList ? [] : rawDataList.value
-  const resources = showingAiResults.value
-    ? []
-    : selectedList
-      ? resourceItems.value.filter(item => resourcePlaylists(item).some(list => list.key === playlist.value))
-      : resourceItems.value
+  const resources = showingAiResults.value ? [] : resourceItems.value
   if (viewType.value === 'row') {
     filteredRowDataList.value = torrentFilter.filterRowData(torrents, append, resources)
   } else {
@@ -997,7 +1017,7 @@ function applyFinalSubtitleStreamResults(items: SubtitleInfo[]) {
 
 // 在线版本按身份复用，重复的种子记录按位置分别渲染。
 function getSearchResultKey(item: SearchResultContext, index: number) {
-  if (isResourceContext(item)) return (!playlist.value && resourceAuthorKey(item)) || resourceVersionKey(item)
+  if (isResourceContext(item)) return groupFor(item)?.key || resourceVersionKey(item)
   const key =
     item.torrent_info?.page_url ||
     item.torrent_info?.enclosure ||
@@ -1684,7 +1704,7 @@ const hasData = computed(() => {
     return rawSubtitleDataList.value.length > 0
   }
 
-  if (torrentFilter.filteredResources.value.length) return true
+  if (visibleResources.value.length) return true
   if (progressActive.value) {
     return streamPreviewDataList.value.length > 0 || rawDataList.value.length > 0
   }
@@ -2046,6 +2066,10 @@ useNativePageHeader({
       <ResourceDisplayOptions
         v-if="hasResourceItems && !progressActive && !showingAiResults"
         :items="resourceItems"
+        :visible-items="visibleAcrossLists"
+        :low-count="lowCount"
+        v-model:view="resourceView"
+        v-model:show-low="showLow"
         v-model:source-order="sourceOrder"
         v-model:playlist="playlist"
       />
@@ -2130,7 +2154,7 @@ useNativePageHeader({
                   v-if="isResourceContext(item)"
                   :item="item"
                   view-type="card"
-                  :group="online.groups.get(resourceAuthorKey(item))"
+                  :group="groupFor(item)"
                   :single="Boolean(episodeTarget)"
                 />
                 <TorrentCard
@@ -2251,7 +2275,7 @@ useNativePageHeader({
                         v-if="isResourceContext(item)"
                         :item="item"
                         view-type="row"
-                        :group="online.groups.get(resourceAuthorKey(item))"
+                        :group="groupFor(item)"
                         :single="Boolean(episodeTarget)"
                       />
                       <TorrentItem
@@ -2283,6 +2307,19 @@ useNativePageHeader({
         :description="musicResultEmptyDescription"
         icon="mdi-music-note-search-outline"
       />
+
+      <ResourceSearchEmptyState
+        v-else-if="!progressActive && hasResourceItems && lowCount && !showLow"
+        :title="t('resource.online.onlyLow', { count: lowCount })"
+        :description="t('resource.online.onlyLowHint')"
+        icon="mdi-eye-off-outline"
+      >
+        <template v-if="hasActiveTorrentFilters" #actions>
+          <VBtn color="primary" variant="tonal" prepend-icon="mdi-filter-off-outline" @click="handleClearAllFilters">
+            {{ t('torrent.clearFilters') }}
+          </VBtn>
+        </template>
+      </ResourceSearchEmptyState>
 
       <!-- 无数据显示 -->
       <ResourceSearchEmptyState

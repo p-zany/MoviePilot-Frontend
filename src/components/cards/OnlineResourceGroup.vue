@@ -5,31 +5,45 @@ import { useI18n } from 'vue-i18n'
 import type { ResourceContext } from '@/api/types'
 import { authorControlsKey } from '@/composables/useResourceAuthors'
 import { resourceDisplayUrl, resourceSourceName, resourceVersionKey } from '@/utils/resourceDownload'
+import { episodeCoverage, type ResourceGroup } from '@/utils/resourceGroups'
 import OnlineResourceCard from './OnlineResourceCard.vue'
 import ResourceLinks from './ResourceLinks.vue'
 
-/** 同一季同一发布频道的可见视频。明确单集时首条直接可操作，不重复出现在展开列表。 */
+/** 频道和列表始终展示摘要，只有明确搜索单集时优先直达频道内的最佳候选。 */
 const props = defineProps<{
   item: ResourceContext
-  group?: ResourceContext[]
+  group?: ResourceGroup
   single: boolean
   viewType: 'row' | 'card'
 }>()
 const { t } = useI18n()
 const controls = inject(authorControlsKey)
-const state = computed(() => (props.group?.length ? controls?.(props.group) : undefined))
-const author = computed(
-  () => props.group?.find(item => item.resource.author_name)?.resource.author_name || props.item.resource.author_id,
+const state = computed(() => (props.group ? controls?.(props.group) : undefined))
+const members = computed(() => props.group?.items ?? [])
+const playlist = computed(() => props.group?.playlist)
+const direct = computed(() => props.single && !playlist.value)
+const details = computed(() => (direct.value ? members.value.slice(1) : members.value))
+const title = computed(
+  () =>
+    playlist.value?.title ||
+    members.value.find(item => item.resource.author_name)?.resource.author_name ||
+    props.item.resource.author_id,
 )
 const cover = computed(() => resourceDisplayUrl(props.item.resource.thumbnail_url))
+const coverage = computed(() => episodeCoverage(members.value))
 const failedCover = ref<string>()
 const videosId = useId()
 </script>
 
 <template>
   <OnlineResourceCard v-if="!group || !state" :item="item" :view-type="viewType" />
-  <component v-else :is="viewType === 'card' ? VCard : 'div'" class="online-author">
-    <OnlineResourceCard v-if="single || group.length === 1" :item="group[0]" view-type="row" grouped />
+  <component
+    v-else
+    :is="viewType === 'card' ? VCard : 'div'"
+    class="online-author"
+    :class="{ 'online-playlist': playlist }"
+  >
+    <OnlineResourceCard v-if="direct" :item="members[0]" view-type="row" grouped />
     <button
       v-else
       type="button"
@@ -46,21 +60,29 @@ const videosId = useId()
         alt=""
         @error="failedCover = cover"
       />
-      <span class="d-flex flex-column gap-1">
-        <span class="font-weight-semibold text-high-emphasis">{{ author }}</span>
+      <span class="author-caption">
+        <span class="author-name font-weight-semibold text-high-emphasis" :title="title || undefined">{{ title }}</span>
         <span class="text-muted-foreground text-caption"
-          >{{ resourceSourceName(item.resource) }} · S{{ String(item.resource.season).padStart(2, '0') }} ·
-          {{ t('resource.online.videos', { count: group.length }) }}</span
+          >{{ resourceSourceName(item.resource) }} · S{{ String(item.resource.season).padStart(2, '0') }}</span
         >
       </span>
       <VChip color="info" size="x-small" variant="tonal" class="rounded-sm">{{ t('resource.online.title') }}</VChip>
     </button>
-    <ResourceLinks :items="group" :compact="group.length > 1 && !state.expanded" />
-    <div class="author-actions" v-if="group.length > 1">
-      <span v-if="single" class="text-caption text-muted-foreground">{{
-        t('resource.online.videos', { count: group.length })
+    <div v-if="!direct || details.length" class="author-meta text-muted-foreground text-caption">
+      <span>{{ t('resource.online.videos', { count: members.length }) }}</span>
+      <span v-if="!direct">{{
+        t(coverage.total ? 'resource.online.coverage' : 'resource.online.identified', coverage)
       }}</span>
+    </div>
+    <a v-if="playlist?.url" class="playlist-link" :href="playlist.url" target="_blank" rel="noopener noreferrer">
+      <VIcon icon="mdi-playlist-play" size="17" />
+      {{ t('resource.online.openPlaylist') }}
+      <VIcon icon="mdi-open-in-new" size="13" />
+    </a>
+    <ResourceLinks v-else-if="!playlist" :items="members" :channel="!direct" :compact="!state.expanded" />
+    <div v-if="details.length || state.available" class="author-actions">
       <VBtn
+        v-if="details.length"
         variant="text"
         color="primary"
         size="small"
@@ -71,27 +93,25 @@ const videosId = useId()
       >
         {{ t(state.expanded ? 'resource.online.collapse' : 'resource.online.expand') }}
       </VBtn>
+      <VBtn
+        v-if="state.available"
+        color="primary"
+        :variant="coverage.total === coverage.count ? 'text' : 'tonal'"
+        size="small"
+        prepend-icon="mdi-magnify"
+        :loading="state.pending"
+        :disabled="state.disabled"
+        @click="state.load"
+      >
+        {{ t('resource.online.searchAuthor') }}
+      </VBtn>
     </div>
-    <div v-if="state.expanded || group.length === 1" :id="videosId" class="author-details">
-      <div v-if="state.available || state.status" class="author-search">
-        <span v-if="state.status" role="status" class="text-caption">{{
-          t(state.status === 'empty' ? 'resource.online.noMore' : 'resource.online.expandFailed')
-        }}</span>
-        <VBtn
-          v-if="state.available"
-          color="primary"
-          variant="tonal"
-          size="small"
-          prepend-icon="mdi-magnify"
-          :loading="state.pending"
-          :disabled="state.disabled"
-          @click="state.load"
-        >
-          {{ t('resource.online.searchAuthor') }}
-        </VBtn>
-      </div>
+    <span v-if="state.status" role="status" class="px-4 pb-2 text-caption">{{
+      t(state.status === 'empty' ? 'resource.online.noMore' : 'resource.online.expandFailed')
+    }}</span>
+    <div v-if="state.expanded && details.length" :id="videosId" class="author-details">
       <OnlineResourceCard
-        v-for="entry in single || group.length === 1 ? group.slice(1) : group"
+        v-for="entry in details"
         :key="resourceVersionKey(entry)"
         :item="entry"
         view-type="row"
@@ -116,7 +136,7 @@ const videosId = useId()
 }
 .author-summary {
   display: flex;
-  gap: 0.75rem;
+  gap: 0.625rem;
   align-items: center;
   text-align: start;
   padding: 0.875rem 1rem 0.5rem;
@@ -131,25 +151,60 @@ const videosId = useId()
   inline-size: clamp(4rem, 26%, 7rem);
   aspect-ratio: 16/9;
   object-fit: cover;
+  flex: none;
+}
+.author-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-inline-size: 0;
+  flex: 1;
+}
+.author-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .author-summary .v-chip {
-  margin-inline-start: auto;
+  flex: none;
+  max-inline-size: none;
 }
-.author-actions,
-.author-search {
+.author-meta,
+.playlist-link,
+.author-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  padding-inline: 1rem;
   flex-wrap: wrap;
-  padding: 0.5rem 1rem;
-  gap: 0.5rem;
+  gap: 0.25rem 1rem;
 }
-/* 避开页面右下方的悬浮视图切换按钮。 */
+.playlist-link {
+  align-self: start;
+  color: var(--mp-primary-fg);
+  min-block-size: 2rem;
+  gap: 0.25rem;
+  font-size: var(--mp-text-subbody);
+}
+.playlist-link:hover,
+.playlist-link:focus-visible {
+  text-decoration: underline;
+}
 .author-actions {
+  gap: 0.5rem;
+  padding: 0.625rem 1rem;
+  /* 视图切换悬浮按钮占右下角 56px，窄屏同样留出点击区域。 */
   padding-inline-end: 4rem;
+  justify-content: space-between;
 }
 .author-actions .v-btn {
-  margin-inline-start: auto;
+  padding-inline: 0.625rem;
+  min-block-size: 1.875rem;
+  block-size: auto;
+  max-inline-size: 100%;
+}
+.author-actions :deep(.v-btn__content) {
+  white-space: normal;
 }
 .author-details {
   overflow-y: auto;

@@ -13,7 +13,7 @@ import api from '@/api'
 import type { ResourceContext } from '@/api/types'
 import { useAuthStore, useUserStore } from '@/stores'
 import { buildUserPermissionContext, hasFeaturePermission, PERMISSION_FEATURE } from '@/utils/permission'
-import { appendAuthorResults, authorRequest, resourceAuthorKey } from '@/utils/resourceGroups'
+import { appendAuthorResults, authorRequest, resourceAuthorKey, type ResourceGroup } from '@/utils/resourceGroups'
 
 /** 展开状态归属当前搜索，在滚动回收、筛选或切换卡片样式后仍可继续浏览。 */
 interface AuthorControls {
@@ -25,7 +25,7 @@ interface AuthorControls {
   status?: 'failed' | 'empty'
   load: () => void
 }
-export const authorControlsKey: InjectionKey<(items: ResourceContext[]) => AuthorControls> = Symbol('author-controls')
+export const authorControlsKey: InjectionKey<(group: ResourceGroup) => AuthorControls> = Symbol('author-controls')
 
 /** 只允许由用户操作发起查询。重新搜索、权限变化或离开结果页后，过期响应不再合并。 */
 export function useResourceAuthors(
@@ -107,9 +107,8 @@ export function useResourceAuthors(
       if (pending.value?.controller === controller) pending.value = undefined
     }
   }
-  provide(authorControlsKey, group => {
-    const key = resourceAuthorKey(group[0])
-    const anchor = group.find(item => authorRequest(item))
+  provide(authorControlsKey, ({ key, items: members, playlist }) => {
+    const anchor = playlist ? undefined : members.find(item => authorRequest(item))
     return {
       expanded: expanded.value.has(key),
       toggle: () => {
