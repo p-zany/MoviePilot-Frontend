@@ -72,6 +72,7 @@ interface MultiSeasonInput {
 
 interface HarnessOptions {
   actionSeason?: number | null
+  chooseMovieSources?: boolean
   canSubscribe?: boolean
   isExists?: boolean
   isSubscribed?: boolean
@@ -96,6 +97,7 @@ async function renderSubscribeHarness(options: HarnessOptions = {}) {
       const checkResult = ref('idle')
       const actions = useMediaSubscribe({
         canSubscribe: () => options.canSubscribe ?? true,
+        chooseMovieSources: () => options.chooseMovieSources ?? false,
         getSubscribeStatusKey: season => `status:${season ?? 'all'}`,
         isExists: () => options.isExists ?? false,
         isSubscribed,
@@ -434,6 +436,33 @@ describe('useMediaSubscribe entry flows', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
     expect(mocks.openSharedDialog).not.toHaveBeenCalled()
     expect(consoleLog).toHaveBeenCalledOnce()
+  })
+
+  it('电影详情按默认顺序预选，提交本次选择的来源', async () => {
+    const media = createSubscribeMovie({
+      title: '来源测试电影',
+      tmdb_id: 104,
+      media_source: 'themoviedb',
+      media_id: '104',
+    })
+    const created = vi.fn()
+    server.use(
+      createSubscribeHandler({ data: { id: 504 }, success: true }, 200, created),
+      defaultSubscribeConfigHandler('电影', { resource_sources: ['builtin.bt', 'Sample/video'] }),
+    )
+    await renderSubscribeHarness({ media, chooseMovieSources: true })
+    await fireEvent.click(screen.getByRole('button', { name: 'primary' }))
+    await waitFor(() => expect(mocks.openSharedDialog).toHaveBeenCalledOnce())
+    const modeDialog = getDialogCall()
+    expect(modeDialog.props).toMatchObject({
+      modes: ['normal'],
+      type: '电影',
+      defaultSources: ['builtin.bt', 'Sample/video'],
+    })
+    expect(created).not.toHaveBeenCalled()
+    modeDialog.events.choose('normal', ['Sample/video'])
+    await waitFor(() => expect(created).toHaveBeenCalledOnce())
+    expect(created.mock.calls[0][0].resource_sources).toEqual(['Sample/video'])
   })
 
   it('opens the mode chooser for an existing movie and creates the selected mode', async () => {

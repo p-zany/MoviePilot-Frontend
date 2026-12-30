@@ -13,12 +13,14 @@ import {
   mediaSeasonsHandler,
 } from '@tests/support/msw/handlers/media'
 import { server } from '@tests/support/msw/server'
+import { subscribeDialogOptionHandlers } from '@tests/support/msw/handlers/subscribe'
 import { renderWithProviders } from '@tests/support/render'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 /** 季订阅弹窗测试属性。 */
 interface SeasonDialogProps {
+  defaultSources?: string[]
   defaultSubscribeMode?: SubscribeMode
   initialEpisodeGroup?: string
   media?: MediaInfo
@@ -51,7 +53,7 @@ function createTvMedia(overrides: Partial<MediaInfo> = {}) {
 }
 
 /** 使用完整应用依赖渲染季订阅弹窗。 */
-async function renderDialog(props: SeasonDialogProps = {}) {
+async function renderDialog(props: SeasonDialogProps = {}, superUser = false) {
   const events = {
     close: vi.fn(),
     subscribe: vi.fn(),
@@ -69,6 +71,7 @@ async function renderDialog(props: SeasonDialogProps = {}) {
       },
     },
     initialState: {
+      user: { superUser },
       globalSettings: {
         data: {
           GLOBAL_IMAGE_CACHE: false,
@@ -377,6 +380,35 @@ describe('SubscribeSeasonDialog', () => {
     expect(episodeGroup).toBe('')
     expect(modes).toMatchObject({ 0: 'normal', 1: 'best_version', 2: 'best_version' })
     expect(visible).toEqual([0, 1, 2])
+  })
+
+  it('仅为新增普通季设置来源，按选中的优先级提交', async () => {
+    const media = createTvMedia({ media_source: 'themoviedb', media_id: '7301' })
+    server.use(
+      ...subscribeDialogOptionHandlers(),
+      mediaSeasonsHandler([createMediaSeason({ season_number: 1 }), createMediaSeason({ season_number: 2 })]),
+      mediaNotExistsHandler([
+        createNotExistMediaInfo({ episodes: [1], season: 1, total_episode: 2 }),
+        createNotExistMediaInfo({ episodes: [1], season: 2, total_episode: 2 }),
+      ]),
+      mediaEpisodeGroupsHandler(media.tmdb_id!, []),
+    )
+    const { events } = await renderDialog({ media, subscribedSeasons: [1], defaultSources: ['Sample/video'] }, true)
+    await screen.findByText('第 2 季')
+    await settleRequests()
+    expect(screen.queryByRole('switch', { name: '测试视频' })).toBeNull()
+    await fireEvent.click(seasonRow(2))
+    await fireEvent.click(within(seasonRow(2)).getByRole('button', { name: '普通订阅' }))
+    const video = await screen.findByRole('switch', { name: '测试视频' })
+    expect(video).toBeChecked()
+    const submit = screen.getByRole('button', { name: '提交订阅' })
+    await fireEvent.click(video)
+    expect(submit).toBeDisabled()
+    await fireEvent.click(video)
+    await fireEvent.click(screen.getByRole('switch', { name: 'PT 站点' }))
+    await fireEvent.click(submit)
+    expect(events.subscribe).toHaveBeenCalledOnce()
+    expect(events.subscribe.mock.calls[0][5]).toEqual(['Sample/video', 'builtin.bt'])
   })
 
   it('keeps the submit action disabled when subscribed selections and modes are unchanged', async () => {

@@ -1117,6 +1117,7 @@ function onSubscribeEditRemove() {
 const subscribeActions = useMediaSubscribe({
   media: () => mediaDetail.value,
   canSubscribe: () => canSubscribe.value,
+  chooseMovieSources: () => userStore.superUser,
   isSubscribed,
   isExists: () => Boolean(existsItemId.value),
   seasonsSubscribed,

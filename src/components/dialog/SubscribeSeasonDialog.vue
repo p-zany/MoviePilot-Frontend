@@ -5,10 +5,13 @@ import { PropType } from 'vue'
 import noImage from '@images/no-image.jpeg'
 import NoDataFound from '@/components/states/NoDataFound.vue'
 import { useI18n } from 'vue-i18n'
-import { useGlobalSettingsStore } from '@/stores'
+import { useGlobalSettingsStore, useUserStore } from '@/stores'
+import SubscriptionSources from '@/components/field/SubscriptionSources.vue'
+import { sourceOrder } from '@/utils/subscriptionSources'
 import {
   getMediaSubscribeIdentity,
   type SeasonSubscribeModes,
+  type SeasonSubscribeSelection,
   type SubscribeMode,
 } from '@/composables/useMediaSubscribe'
 import { getDisplayImageUrl, getTmdbImageUrl } from '@/utils/imageUtils'
@@ -43,7 +46,7 @@ const { locale, t } = useI18n()
 const { mdAndUp } = useDisplay()
 
 // 定义事件
-const emit = defineEmits(['subscribe', 'close'])
+const emit = defineEmits<{ subscribe: SeasonSubscribeSelection; close: [] }>()
 
 // 定义输入
 const props = defineProps({
@@ -53,6 +56,7 @@ const props = defineProps({
   subscribedSeasons: Array as PropType<number[]>,
   subscribedSeasonModes: Object as PropType<SeasonSubscribeModes>,
   defaultSubscribeMode: String as PropType<SubscribeMode>,
+  defaultSources: Array as PropType<string[] | null>,
 })
 
 // 从 provide 中获取全局设置
@@ -132,6 +136,19 @@ function isSubscribeMode(value: unknown): value is SubscribeMode {
 
 const subscribedSeasonSet = computed(() => new Set(props.subscribedSeasons ?? []))
 
+// 来源只应用于本次新增的普通季。既有季的范围和顺序不随选季操作改变。
+const user = useUserStore()
+const order = ref(sourceOrder(props.defaultSources))
+const canSelectSources = computed(() => user.superUser && props.media?.media_source === 'themoviedb')
+const showSources = computed(
+  () =>
+    canSelectSources.value &&
+    !episodeGroup.value &&
+    seasonsSelected.value.some(
+      season => !subscribedSeasonSet.value.has(season) && (seasonModes.value[season] ?? 'normal') === 'normal',
+    ),
+)
+
 const selectedSeasonSet = computed(() => new Set(seasonsSelected.value))
 
 const visibleSeasonNumbers = computed(() =>
@@ -161,6 +178,7 @@ const hasSelectionChanges = computed(() => {
 const canSubmitSelection = computed(
   () =>
     isRefreshed.value &&
+    (!showSources.value || order.value.length > 0) &&
     !disposed &&
     seasonsSelected.value.every(season => {
       if (missingStateStatus.value === 'ready') return true
@@ -434,6 +452,7 @@ function subscribeSeasons() {
     episodeGroup.value,
     { ...seasonModes.value },
     visibleSeasonNumbers.value,
+    ...(canSelectSources.value ? [[...order.value]] : []),
   )
 }
 
@@ -740,6 +759,9 @@ onBeforeUnmount(() => {
               </template>
             </VListItem>
           </VList>
+          <SubscriptionSources v-if="showSources" media-type="电视剧" v-model="order" class="mt-4">
+            {{ t('resource.sources.create') }}
+          </SubscriptionSources>
         </div>
         <NoDataFound v-else errorTitle="出错啦！" :errorDescription="`${props.media?.title} 未查询到季集信息`" />
       </VCardText>

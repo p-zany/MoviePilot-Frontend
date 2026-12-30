@@ -8,16 +8,19 @@ import type { MediaDataSource, MediaInfo, MediaSeason, Subscribe } from '@/api/t
 import { openSharedDialog } from '@/composables/useSharedDialog'
 import { useConfirm } from '@/composables/useConfirm'
 import { setCachedMediaSubscribeStatus } from '@/utils/mediaStatusCache'
+import { BT_SOURCE, sourceOrder } from '@/utils/subscriptionSources'
 import { isMediaDataSource, isValidMediaSourceId } from '@/utils/mediaId'
 
 export type SubscribeMode = 'normal' | 'best_version' | 'best_version_full'
 
 interface SubscribePayload {
+  resource_sources?: string[]
   best_version?: number
   best_version_full?: number
 }
 
 interface SubscribeConfig {
+  resource_sources?: string[] | null
   show_edit_dialog?: boolean
   best_version?: unknown
   best_version_full?: unknown
@@ -34,6 +37,8 @@ interface RemoveSubscribeOptions {
 interface UseMediaSubscribeOptions {
   media: () => MediaInfo | undefined
   canSubscribe: () => boolean
+  /** 详情页让管理员在电影订阅提交前选择来源。卡片快捷订阅继续使用宿主默认规则。 */
+  chooseMovieSources?: () => boolean
   isSubscribed?: Ref<boolean>
   isExists?: () => boolean
   seasonsSubscribed?: Ref<{ [key: number]: boolean }>
@@ -49,6 +54,16 @@ const SubscribeModeDialog = defineAsyncComponent(() => import('@/components/dial
 const SubscribeSeasonDialog = defineAsyncComponent(() => import('@/components/dialog/SubscribeSeasonDialog.vue'))
 
 export type SeasonSubscribeModes = Record<number, SubscribeMode>
+
+/** 选季弹窗的提交参数。优先级仅对本次新增的季生效。 */
+export type SeasonSubscribeSelection = [
+  seasons?: MediaSeason[],
+  libraryStates?: Record<number, number>,
+  groupId?: string,
+  seasonModes?: SubscribeMode | SeasonSubscribeModes,
+  visibleSeasonNumbers?: number[],
+  newSources?: string[],
+]
 
 export interface MediaSubscribeIdentity {
   mediaId: string
@@ -229,12 +244,17 @@ function createMediaSubscribe(
   function openSubscribeModeDialog(
     modes: SubscribeMode[],
     choose: (payload: SubscribePayload, mode: SubscribeMode) => void,
+    sources?: string[],
   ) {
     openSharedDialog(
       SubscribeModeDialog,
-      { modes, type: currentMedia()?.type },
+      { modes, type: currentMedia()?.type, defaultSources: sources, mediaTitle: currentMedia()?.title },
       {
-        choose: (mode: SubscribeMode) => choose(getSubscribePayload(mode), mode),
+        choose: (mode: SubscribeMode, selected?: string[]) => {
+          const payload = getSubscribePayload(mode)
+          if (selected) payload.resource_sources = selected
+          choose(payload, mode)
+        },
       },
       { closeOn: ['close', 'choose'] },
     )
@@ -255,6 +275,7 @@ function createMediaSubscribe(
         subscribedSeasons: options.subscribedSeasons?.value ?? [],
         subscribedSeasonModes: options.subscribedSeasonModes?.value ?? {},
         defaultSubscribeMode: getSubscribeConfigMode(defaultSubscribeConfig),
+        defaultSources: defaultSubscribeConfig?.resource_sources,
       },
       {
         subscribe: subscribeSeasons,
@@ -423,8 +444,8 @@ function createMediaSubscribe(
       })
 
       return Boolean(result.id)
-    } catch (error: any) {
-      if (error?.response?.status === 404) return false
+    } catch (error) {
+      if ((error as { response?: { status?: number } } | null)?.response?.status === 404) return false
 
       throw error
     }
@@ -449,8 +470,8 @@ function createMediaSubscribe(
       })
 
       return result.id ? result : null
-    } catch (error: any) {
-      if (error?.response?.status === 404) return null
+    } catch (error) {
+      if ((error as { response?: { status?: number } } | null)?.response?.status === 404) return null
 
       throw error
     }
@@ -471,14 +492,10 @@ function createMediaSubscribe(
       }
 
       const payload = getSubscribePayload(mode)
-      await api.put(
-        'subscribe/',
-        {
-          ...subscribe,
-          ...payload,
-        },
-        { feedback: 'silent' },
-      )
+      const updated = { ...subscribe, ...payload }
+      delete updated.resource_scope
+      delete updated.resource_sources
+      await api.put('subscribe/', updated, { feedback: 'silent' })
 
       updateSubscribeStatus(season, true, mode)
       $toast.success(`${title} ${t('subscribe.modeUpdateSuccess', { mode: getModeName(t, mode) })}`)
@@ -506,6 +523,20 @@ function createMediaSubscribe(
     openSubscribeSeasonDialog(season, initialEpisodeGroup)
   }
 
+  // 打开前重新核对当前媒体。详情页可能在读取默认设置时已被切换。
+  async function chooseMovieSources(media: MediaInfo) {
+    const config = await queryDefaultSubscribeConfig()
+    if (currentMedia() !== media || !options.chooseMovieSources?.() || !options.canSubscribe()) return
+    openSubscribeModeDialog(
+      options.isExists?.() ? ['normal', 'best_version'] : ['normal'],
+      payload => {
+        if (currentMedia() === media && options.canSubscribe() && options.chooseMovieSources?.())
+          addSubscribe(null, payload)
+      },
+      sourceOrder(config?.resource_sources),
+    )
+  }
+
   // 处理媒体主订阅入口，电视剧统一进入季选择弹窗。
   function handlePrimarySubscribe() {
     const media = currentMedia()
@@ -523,6 +554,10 @@ function createMediaSubscribe(
       return
     }
 
+    if (media.type === '电影' && media.media_source === 'themoviedb' && options.chooseMovieSources?.()) {
+      void chooseMovieSources(media)
+      return
+    }
     if (options.isExists?.()) {
       openSubscribeModeDialog(['normal', 'best_version'], payload => addSubscribe(null, payload))
       return
@@ -542,13 +577,9 @@ function createMediaSubscribe(
   }
 
   // 批量对齐弹窗中选择的季、订阅模式和当前订阅状态。
-  function subscribeSeasons(
-    seasons: MediaSeason[] = [],
-    seasonExistsStates: { [key: number]: number } = {},
-    groupId = '',
-    seasonModes: SubscribeMode | SeasonSubscribeModes = 'normal',
-    visibleSeasonNumbers: number[] = [],
-  ) {
+  function subscribeSeasons(...selection: SeasonSubscribeSelection) {
+    // 第二项为弹窗展示用的媒体库缺集状态，不参与订阅写入。
+    const [seasons = [], , groupId = '', seasonModes = 'normal', visibleSeasonNumbers = [], newSources] = selection
     episodeGroup.value = groupId
     const subscribedSeasonSet = new Set(options.subscribedSeasons?.value ?? [])
     const selectedSeasonSet = new Set(
@@ -590,6 +621,7 @@ function createMediaSubscribe(
 
       const mode = typeof seasonModes === 'string' ? seasonModes : (seasonModes[seasonNumber] ?? 'normal')
       const payload = getSubscribePayload(mode)
+      if (newSources) payload.resource_sources = mode === 'normal' && !groupId ? newSources : [BT_SOURCE]
       addSubscribe(seasonNumber, payload, {
         openEditDialog: seasonsToSubscribe.length === 1 && seasonsToUnsubscribe.length === 0,
       })

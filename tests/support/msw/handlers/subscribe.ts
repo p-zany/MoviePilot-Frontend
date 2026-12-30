@@ -23,6 +23,7 @@ export interface SubscribeMutationResponse {
 }
 
 export const subscribeApiUrls = {
+  resourceSources: new URL('subscribe/resource/sources', API_BASE_URL).href,
   create: new URL('subscribe/', API_BASE_URL).href,
   defaultConfig: (type: SubscribeMediaType, writable = false) =>
     new URL(
@@ -470,6 +471,15 @@ export function subscribeDialogOptionHandlers(options: SubscribeDialogOptions = 
   } = options
 
   return [
+    http.get(subscribeApiUrls.resourceSources, () =>
+      dataResponse(
+        [
+          { id: 'builtin.bt', name: 'PT', can_search: true, can_bind: false },
+          { id: 'Sample/video', name: '测试视频', can_search: true, can_bind: true },
+        ],
+        200,
+      ),
+    ),
     http.get(subscribeApiUrls.sites, () => {
       onSites()
       return dataResponse(sites as unknown as JsonBodyType, 200)

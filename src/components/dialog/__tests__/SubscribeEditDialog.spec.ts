@@ -251,6 +251,60 @@ describe('SubscribeEditDialog', () => {
     expect(await screen.findByText('高优先级')).toBeInTheDocument()
   })
 
+  it.each(['电影', '电视剧'] as const)('校验并保存 %s 默认来源顺序，未选 PT 时隐藏站点选项', async type => {
+    const saved = vi.fn()
+    server.use(
+      defaultSubscribeConfigHandler(type, { type }),
+      saveDefaultSubscribeConfigHandler(type, { success: true }, 200, saved),
+    )
+    useDialogOptions()
+    await renderDialog({ default: true, type })
+    const bt = await screen.findByRole('switch', { name: 'PT 站点' })
+    const save = screen.getByRole('button', { name: '保存' })
+    expect(bt).toBeChecked()
+    await fireEvent.click(bt)
+    expect(save).toBeDisabled()
+    expect(screen.queryByLabelText('订阅站点')).toBeNull()
+    await fireEvent.click(screen.getByRole('switch', { name: '测试视频' }))
+    expect(save).toBeEnabled()
+    expect(screen.queryByLabelText('订阅站点')).toBeNull()
+    await fireEvent.click(bt)
+    expect(screen.getByLabelText('订阅站点')).toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: '上移 PT 站点' }))
+    await fireEvent.click(save)
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce())
+    expect(saved.mock.calls[0][0].resource_sources).toEqual(['builtin.bt', 'Sample/video'])
+  })
+
+  it('保留失效来源和指定范围，编辑只能调整范围优先级', async () => {
+    const updated = vi.fn()
+    server.use(
+      subscribeDetailsHandler(
+        803,
+        createSubscribe({
+          id: 803,
+          type: '电视剧',
+          media_source: 'themoviedb',
+          media_id: '8030',
+          resource_scope: { source_key: 'Sample/video', title: '测试播放列表' },
+          resource_sources: ['Old/missing', 'Sample/video', 'builtin.bt'],
+        }),
+      ),
+      updateSubscribeHandler({ success: true }, 200, updated),
+    )
+    useDialogOptions({ tmdbId: 8030 })
+    await renderDialog({ subid: 803 })
+    expect(await screen.findByRole('switch', { name: '测试视频' })).toBeDisabled()
+    expect(screen.getByText('测试播放列表')).toBeInTheDocument()
+    expect(screen.getByText('来源暂不可用')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Old/missing' })).toBeChecked()
+    await fireEvent.click(screen.getByRole('button', { name: '上移 测试视频' }))
+    await fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(updated).toHaveBeenCalledOnce())
+    expect(updated.mock.calls[0][0].resource_sources).toEqual(['Sample/video', 'Old/missing', 'builtin.bt'])
+    expect(updated.mock.calls[0][0]).not.toHaveProperty('resource_scope')
+  })
+
   it('allows non-admin users to read public defaults and rule groups but not save administrator defaults', async () => {
     const configRequested = vi.fn()
     const rulesRequested = vi.fn()
@@ -595,7 +649,7 @@ describe('SubscribeEditDialog', () => {
     useDialogOptions()
     const { events } = await renderDialog({ default: true, type: '电影' })
     await screen.findByText('电影')
-
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled())
     await fireEvent.click(screen.getByRole('button', { name: '保存' }))
 
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith(expectedMessage))

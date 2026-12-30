@@ -214,14 +214,6 @@
       "count": 1
     }
   },
-  "src/composables/useMediaSubscribe.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    },
-    "@typescript-eslint/no-unused-vars": {
-      "count": 1
-    }
-  },
   "src/composables/usePWA.ts": {
     "no-async-promise-executor": {
       "count": 1

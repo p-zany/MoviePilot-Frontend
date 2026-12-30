@@ -134,8 +134,25 @@ export interface ManualScrapeOptions {
   music_type?: MusicEntityType
 }
 
+/** 宿主按媒体类型返回的可用来源。普通检索和限定范围订阅可独立支持。 */
+export interface SubscriptionResourceSource {
+  id: string
+  name: string
+  can_search: boolean
+  can_bind: boolean
+}
+
+/** 订阅详情的只读范围提示，由搜索卡片单独变更。 */
+export interface SubscriptionResourceScope {
+  source_key: string
+  title: string
+}
+
 // 订阅
 export interface Subscribe {
+  /** 按优先级排列的来源键，创建时未指定则读取对应媒体的默认规则。 */
+  resource_sources?: string[] | null
+  resource_scope?: SubscriptionResourceScope | null
   /** 独立定时搜索间隔（小时）；null 或缺省跟随系统。 */
   search_interval?: number | null
   // 订阅ID
@@ -242,6 +259,7 @@ export interface Subscribe {
   custom_words?: string
   // 自定义媒体类别
   media_category?: string
+  media_category_id?: string | null
   // 过滤规则组
   filter_groups?: string[]
   // 下载器

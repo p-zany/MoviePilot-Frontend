@@ -263,10 +263,10 @@ describe('SubscribeActivityDialog', () => {
     )
     const { unmount } = await renderActivity(false, width)
     expect(await screen.findByText('已入库 1 / 12 集')).toBeInTheDocument()
-    expect(await screen.findByText('为什么没有下载')).toBeInTheDocument()
+    expect(await screen.findByText('为什么没有提交资源')).toBeInTheDocument()
     expect(screen.getByText('分辨率 720p 不符合 2160p 条件')).toBeInTheDocument()
     expect(screen.getByText(/86 项为共享候选，其中 3 项与此订阅相关/)).toBeInTheDocument()
-    expect(screen.getByText('无可下载资源').closest('.activity-status')).toHaveClass('activity-status--neutral')
+    expect(screen.getByText('无可用资源').closest('.activity-status')).toHaveClass('activity-status--neutral')
     expect(document.querySelector('.v-dialog')?.classList.contains('v-dialog--fullscreen')).toBe(width < 960)
     await fireEvent.click(screen.getByRole('button', { name: /站点处理详情/ }))
     expect(await screen.findByText('已检查候选')).toBeInTheDocument()
@@ -324,7 +324,7 @@ describe('SubscribeActivityDialog', () => {
     await renderActivity()
     await fireEvent.click(await screen.findByRole('button', { name: '加载当天更多活动' }))
     expect(await screen.findByText('新建订阅')).toBeInTheDocument()
-    expect(screen.getAllByText('为什么没有下载')).toHaveLength(1)
+    expect(screen.getAllByText('为什么没有提交资源')).toHaveLength(1)
     expect(cursors).toEqual([null, 'refresh-1'])
   })
 
@@ -411,7 +411,7 @@ it('explains a queued search and refreshes its terminal state without collapsing
             event_id: 'queued',
             kind: 'search',
             status: completed ? 'completed' : 'waiting',
-            counts: completed ? { submitted: 1, related: 1, qualified: 1 } : {},
+            counts: completed ? { discovered: 2, submitted: 1, related: 1, qualified: 1 } : {},
             details: completed ? {} : { phase: 'queued', retry_at: '2026-10-12T02:50:00Z' },
           }),
         ],
@@ -432,7 +432,9 @@ it('explains a queued search and refreshes its terminal state without collapsing
   const interval = intervals.mock.calls.find(([, delay]) => delay === 15_000)?.[0]
   expect(typeof interval).toBe('function')
   if (typeof interval === 'function') interval()
-  expect(await screen.findByText('已成功提交 1 项资源到下载器')).toBeInTheDocument()
+  expect(await screen.findByText('已提交 1 项资源')).toBeInTheDocument()
+  expect(screen.getByText('发现 2 项 · 符合 1 项 · 提交 1 项')).toBeInTheDocument()
+  expect(screen.queryByText('搜索站点')).not.toBeInTheDocument()
   expect(screen.getByText('本轮处理结果')).toBeInTheDocument()
   unmount()
   intervals.mockRestore()
@@ -700,7 +702,7 @@ describe('date filters and backend compatibility', () => {
       expect(dayControl('2026-10-12')).toHaveAttribute('aria-expanded', 'true')
       await poll()
       expect(eventControl('old')).toBeInTheDocument()
-      expect(screen.getAllByText('为什么没有下载')).toHaveLength(1)
+      expect(screen.getAllByText('为什么没有提交资源')).toHaveLength(1)
       expect(requests.at(-1)!.searchParams.has('before')).toBe(false)
       for (const url of requests.filter(url => url.searchParams.has('days'))) {
         expect(url.searchParams.get('days')).toBe(String(days))

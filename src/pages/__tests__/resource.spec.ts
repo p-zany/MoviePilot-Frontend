@@ -673,6 +673,16 @@ describe('resource page search flow', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     mocks.apiGet.mockImplementation((endpoint: string) => {
+      if (endpoint === 'subscribe/resource/sources') {
+        return Promise.resolve({
+          success: true,
+          data: [
+            { id: 'builtin.bt', name: 'PT', can_search: true, can_bind: false },
+            { id: 'Sample/video', name: '测试视频', can_search: true, can_bind: true },
+            { id: 'Sample/audio', name: '配音服务', can_search: false, can_bind: true },
+          ],
+        })
+      }
       if (endpoint === 'search/last/context') {
         return Promise.resolve({ success: true, data: { params: null, results: [] } })
       }
@@ -954,8 +964,14 @@ describe('resource page search flow', () => {
       )
     })
 
-    it('关闭自动入库时允许查看和解除匹配来源，不能新建或切换，批量功能仍可用', async () => {
-      const channel = { subscription_id: 1, scope_id: 'persistent-publisher', title: '发布者' }
+    it('不支持新绑定时仍允许解除已有指定，不能新建或切换，批量功能仍可用', async () => {
+      const channel = {
+        target_source_key: 'Sample/video',
+        source_key: 'Sample/video',
+        subscription_id: 1,
+        scope_id: 'persistent-publisher',
+        title: '发布者',
+      }
       const manage = { ...batch, groups: [{ ...batchGroup, can_subscribe: false }] }
       for (const data of [channel, channel, { subscription_id: 1 }])
         mocks.apiPost.mockResolvedValueOnce({ success: true, data })
@@ -1027,8 +1043,20 @@ describe('resource page search flow', () => {
         byline: '配音工作室',
       }
       const sample = episodeVideo('dual', 1, { ...language, groups: [dubbed, original, privateGroup] })
-      const target = { subscription_id: 19, title: original.title, scope_id: original.scope_id }
-      for (const data of [{ items: [], has_more: true }, {}, target, target, { subscription_id: 19 }])
+      const target = {
+        target_source_key: 'Sample/audio',
+        source_key: 'Sample/audio',
+        subscription_id: 19,
+        title: original.title,
+        scope_id: original.scope_id,
+      }
+      for (const data of [
+        { items: [], has_more: true },
+        { target_source_key: 'Sample/audio' },
+        target,
+        target,
+        { subscription_id: 19 },
+      ])
         mocks.apiPost.mockResolvedValueOnce({ success: true, data })
       await renderResource(tvRoute, false, true)
       finishStream(await latestEventSource(), [sample])
@@ -1068,13 +1096,30 @@ describe('resource page search flow', () => {
         ['search/resource/group', { ...identity, group_id: dubbed.id }],
         ...['inspect', 'bind', 'inspect', 'unbind'].map(action => [
           'subscribe/resource/group',
-          { ...identity, group_id: original.id, action },
+          {
+            ...identity,
+            group_id: original.id,
+            action,
+            ...(action === 'bind'
+              ? { resource_sources: ['builtin.bt', 'Sample/audio'] }
+              : action === 'unbind'
+                ? { resource_sources: ['builtin.bt'] }
+                : {}),
+          },
         ]),
       ])
     })
 
     it('已从其他来源指定本季时只显示名称，不能借由同名分组解除', async () => {
-      mocks.apiPost.mockResolvedValueOnce({ success: true, data: { subscription_id: 8, title: publisher.title } })
+      mocks.apiPost.mockResolvedValueOnce({
+        success: true,
+        data: {
+          subscription_id: 8,
+          title: publisher.title,
+          target_source_key: 'Sample/video',
+          source_key: 'Sample/audio',
+        },
+      })
       await renderResource(tvRoute, false, true)
       finishStream(await latestEventSource(), [episodeVideo('a', 1, batch)])
       const panel = await openPanel('指定来源订阅')
@@ -1085,9 +1130,21 @@ describe('resource page search flow', () => {
     })
 
     it('订阅只查当前分组，明确确认后创建、切换到列表、解除指定，均不触发入库', async () => {
-      const channel = { subscription_id: 1, scope_id: 'persistent-publisher', title: '原频道' }
-      const list = { subscription_id: 1, scope_id: 'persistent-list', title: playlist.title }
-      for (const data of [{}, channel, channel, list, list, { subscription_id: 1 }])
+      const channel = {
+        target_source_key: 'Sample/video',
+        source_key: 'Sample/video',
+        subscription_id: 1,
+        scope_id: 'persistent-publisher',
+        title: '原频道',
+      }
+      const list = {
+        target_source_key: 'Sample/video',
+        source_key: 'Sample/video',
+        subscription_id: 1,
+        scope_id: 'persistent-list',
+        title: playlist.title,
+      }
+      for (const data of [{ target_source_key: 'Sample/video' }, channel, channel, list, list, { subscription_id: 1 }])
         mocks.apiPost.mockResolvedValueOnce({ success: true, data })
       await renderResource(tvRoute, false, true)
       finishStream(await latestEventSource(), [
@@ -1103,7 +1160,14 @@ describe('resource page search flow', () => {
         expect(action).toBeDisabled()
         if (index === 1) expect(panel.getByText(/已指定.*原频道/)).toBeVisible()
         if (index === 2) expect(panel.getByText(/解除后保留本季订阅/)).toBeVisible()
+        await waitFor(() => expect(panel.getByRole('checkbox')).toBeEnabled())
         await fireEvent.click(panel.getByRole('checkbox'))
+        if (index < 2) {
+          expect(panel.getByRole('switch', { name: '测试视频' })).toBeDisabled()
+          await fireEvent.click(panel.getByRole('button', { name: '上移 测试视频' }))
+          expect(action).toBeDisabled()
+          await fireEvent.click(panel.getByRole('checkbox'))
+        }
         await fireEvent.click(action)
         await fireEvent.click(action)
         expect(
@@ -1123,17 +1187,55 @@ describe('resource page search flow', () => {
             type_id: 'youtube.video',
             source_id: 'youtube',
             registration_id: 'batch',
+            ...(action === 'bind'
+              ? { resource_sources: ['Sample/video', 'builtin.bt'] }
+              : action === 'unbind'
+                ? { resource_sources: ['builtin.bt'] }
+                : {}),
             ...(index < 2 ? { resource_id: 'a', group_id: 'publisher' } : { resource_id: 'b', group_id: 'A' }),
           },
         ]),
       )
     })
 
+    it('仅指定来源时解除前需明确选择替代来源', async () => {
+      mocks.apiPost
+        .mockResolvedValueOnce({
+          success: true,
+          data: {
+            subscription_id: 1,
+            scope_id: 'persistent-publisher',
+            title: '发布者',
+            target_source_key: 'Sample/video',
+            source_key: 'Sample/video',
+            resource_sources: ['Sample/video'],
+          },
+        })
+        .mockResolvedValueOnce({ success: true, data: { subscription_id: 1 } })
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [episodeVideo('a', 1, batch)])
+      const panel = await openPanel('指定来源订阅')
+      const pt = await panel.findByRole('switch', { name: 'PT 站点' })
+      expect(panel.getByRole('checkbox')).toBeDisabled()
+      expect(panel.getByRole('button', { name: '解除指定' })).toBeDisabled()
+      expect(panel.getByText(/请至少选择一个资源来源/)).toBeVisible()
+      expect(panel.getByRole('switch', { name: '配音服务' })).toBeDisabled()
+      await fireEvent.click(pt)
+      await fireEvent.click(panel.getByRole('checkbox'))
+      await fireEvent.click(panel.getByRole('button', { name: '解除指定' }))
+      expect(await panel.findByText('已解除指定，保留本季订阅。')).toBeVisible()
+      expect(mocks.apiPost).toHaveBeenLastCalledWith(
+        'subscribe/resource/group',
+        expect.objectContaining({ action: 'unbind', resource_sources: ['builtin.bt'] }),
+        expect.anything(),
+      )
+    })
+
     it('订阅失败不展示内部错误，重新查询后再次确认，失去权限关闭对话框', async () => {
       mocks.apiPost
-        .mockResolvedValueOnce({ success: true, data: {} })
+        .mockResolvedValueOnce({ success: true, data: { target_source_key: 'Sample/video' } })
         .mockRejectedValueOnce(new Error('secret'))
-        .mockResolvedValueOnce({ success: true, data: {} })
+        .mockResolvedValueOnce({ success: true, data: { target_source_key: 'Sample/video' } })
       await renderResource(tvRoute, false, true)
       finishStream(await latestEventSource(), [episodeVideo('a', 1, batch)])
       const panel = await openPanel('指定来源订阅')

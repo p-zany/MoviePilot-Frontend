@@ -792,6 +792,11 @@ function dateLabel(value: string) {
   return `${dateText} · ${suffix}`
 }
 
+/** 没有站点请求的搜索直接汇总实际资源，不显示无意义的 0 / 0 站点。 */
+function hasSearchSites(event: SubscriptionActivityEvent) {
+  return Boolean(event.counts.sites || event.counts.requested_sites)
+}
+
 /** 汇总轮次计数；共享 RSS 候选与本订阅相关资源使用不同口径。 */
 function summary(event: SubscriptionActivityEvent) {
   const c = event.counts
@@ -806,7 +811,7 @@ function summary(event: SubscriptionActivityEvent) {
       submitted: c.submitted || 0,
     })
   if (event.kind === 'search')
-    return t('subscriptionActivity.searchSummary', {
+    return t(hasSearchSites(event) ? 'subscriptionActivity.searchSummary' : 'subscriptionActivity.resourceSummary', {
       requested: c.requested_sites || 0,
       sites: c.sites || 0,
       discovered: c.discovered || 0,
@@ -878,13 +883,7 @@ function toggleSites(eventId: string) {
 /** 返回轮次关键阶段与计数，搜索和刷新共用详情结构。 */
 function stages(event: SubscriptionActivityEvent) {
   const c = event.counts
-  return [
-    {
-      key: 'sites',
-      icon: 'mdi-database-outline',
-      label: t(`subscriptionActivity.${event.kind === 'refresh' ? 'refreshSites' : 'searchSites'}`),
-      value: c.sites || 0,
-    },
+  const counts = [
     {
       key: 'discovered',
       icon: 'mdi-file-document-outline',
@@ -899,6 +898,22 @@ function stages(event: SubscriptionActivityEvent) {
       value: c.qualified || 0,
     },
   ]
+  if (event.kind === 'search' && !hasSearchSites(event)) {
+    counts.push({
+      key: 'submitted',
+      icon: 'mdi-send-check-outline',
+      label: t('subscriptionActivity.decisionLabel.submitted'),
+      value: c.submitted || 0,
+    })
+  } else {
+    counts.unshift({
+      key: 'sites',
+      icon: 'mdi-database-outline',
+      label: t(`subscriptionActivity.${event.kind === 'refresh' ? 'refreshSites' : 'searchSites'}`),
+      value: c.sites || 0,
+    })
+  }
+  return counts
 }
 
 /** 恢复时为新展开日期补首屏；筛选重置前只校准日期，避免排入即将作废的请求。 */

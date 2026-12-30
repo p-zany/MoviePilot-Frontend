@@ -2,6 +2,8 @@
 import { useToast } from 'vue-toastification'
 import { numberValidator } from '@/@validators'
 import api from '@/api'
+import SubscriptionSources from '@/components/field/SubscriptionSources.vue'
+import { BT_SOURCE, sourceOrder } from '@/utils/subscriptionSources'
 import { listFilterRuleGroups } from '@/api/rule'
 import { listDownloadDirectories } from '@/api/storage'
 import type { DownloadDirectory, DownloaderConf, FilterRuleGroup, Site, Subscribe } from '@/api/types'
@@ -62,6 +64,7 @@ const props = defineProps({
 const emit = defineEmits(['remove', 'save', 'close'])
 
 const activeTab = ref('basic')
+const loadingDefaults = ref(Boolean(props.default))
 
 // 下载目录列表
 const downloadDirectories = ref<DownloadDirectory[]>([])
@@ -107,6 +110,47 @@ const searchIntervalValid = computed(() => {
   const interval = subscribeForm.value.search_interval
   return interval == null || (Number.isInteger(Number(interval)) && Number(interval) >= 1 && Number(interval) <= 8760)
 })
+
+// 仅在宿主允许的影视入口展示。来源顺序与站点列表独立，隐藏选项仍保留原站点配置。
+const sourceType = computed(() => {
+  if (!userStore.superUser) return
+  // 详情接口只为本人返回实际来源列表，禁止代其他订阅者授权。
+  if (!props.default && (subscribeForm.value.media_source !== 'themoviedb' || !subscribeForm.value.resource_sources))
+    return
+  const type = props.default ? props.type : subscribeForm.value.type
+  if (type === '电影' || type === '电视剧') return type
+})
+const order = computed({
+  get: () => sourceOrder(subscribeForm.value.resource_sources, subscribeForm.value.resource_scope?.source_key),
+  set: value => {
+    subscribeForm.value.resource_sources = value
+  },
+})
+const useSites = computed(() => !sourceType.value || order.value.includes(BT_SOURCE))
+const incompatible = computed(
+  () =>
+    sourceType.value &&
+    (Boolean(subscribeForm.value.best_version && String(subscribeForm.value.best_version) !== '0') ||
+      subscribeForm.value.episode_group ||
+      subscribeForm.value.media_category_id ||
+      subscribeForm.value.media_category) &&
+    order.value.some(id => id !== BT_SOURCE),
+)
+const canSave = computed(
+  () =>
+    !loadingDefaults.value &&
+    searchIntervalValid.value &&
+    (!incompatible.value || useSites.value) &&
+    (!sourceType.value || order.value.length > 0),
+)
+
+/** 订阅范围只读，指定范围与解除须走搜索结果的确认流程。 */
+function savePayload() {
+  const payload = { ...subscribeForm.value }
+  delete payload.resource_scope
+  if (!sourceType.value) delete payload.resource_sources
+  return payload
+}
 
 // 提示框
 const $toast = useToast()
@@ -217,10 +261,10 @@ const filterRuleGroupOptions = computed(() => {
 
 // 调用API修改订阅
 async function updateSubscribeInfo() {
-  if (!searchIntervalValid.value) return
+  if (!canSave.value) return
   const displayName = getSubscribeDisplayName()
   try {
-    await api.put<null>('subscribe/', subscribeForm.value, { feedback: 'silent' })
+    await api.put<null>('subscribe/', savePayload(), { feedback: 'silent' })
     $toast.success(t('dialog.subscribeEdit.updateSuccess', { name: displayName }))
     // 通知父组件刷新
     emit('save', subscribeForm.value)
@@ -237,7 +281,7 @@ async function updateSubscribeInfo() {
 
 // 设置用户设置的默认订阅规则
 async function saveDefaultSubscribeConfig() {
-  if (!canAdmin.value || !searchIntervalValid.value) return
+  if (!canAdmin.value || !canSave.value) return
 
   const typeName = getDefaultSubscribeTypeName()
   try {
@@ -246,7 +290,7 @@ async function saveDefaultSubscribeConfig() {
     else if (props.type === '电视剧') subscribe_config_url = 'system/setting/DefaultTvSubscribeConfig'
     else subscribe_config_url = 'system/setting/DefaultMusicSubscribeConfig'
 
-    await api.post<null>(subscribe_config_url, subscribeForm.value, { feedback: 'silent' })
+    await api.post<null>(subscribe_config_url, savePayload(), { feedback: 'silent' })
     $toast.success(t('dialog.subscribeEdit.defaultSaveSuccess', { type: typeName }))
     // 通知父组件刷新
     emit('save', subscribeForm.value)
@@ -363,7 +407,12 @@ onMounted(async () => {
   loadDownloaderSetting()
   // 仅凭订阅 ID 打开时，先确认媒体类型，避免常规站点覆盖音乐范围。
   if (props.subid) await getSubscribeInfo()
-  if (props.default) queryDefaultSubscribeConfig()
+  if (props.default) {
+    // 默认规则与站点并行加载，避免延迟响应覆盖用户已调整的来源。
+    void queryDefaultSubscribeConfig().finally(() => {
+      loadingDefaults.value = false
+    })
+  }
   await loadSites()
 })
 </script>
@@ -393,15 +442,18 @@ onMounted(async () => {
             <VTab value="basic">
               <div>{{ t('dialog.subscribeEdit.tabs.basic') }}</div>
             </VTab>
-            <VTab value="advance">
+            <VTab v-if="!props.default || useSites" value="advance">
               <div>{{ t('dialog.subscribeEdit.tabs.advance') }}</div>
             </VTab>
           </VTabs>
+          <VAlert v-if="incompatible" type="warning" variant="tonal" density="compact" class="mt-4">
+            {{ t('resource.sources.ptOnly') }}
+          </VAlert>
           <VWindow v-model="activeTab" class="mt-5 disable-tab-transition" :touch="false">
             <VWindowItem value="basic">
               <div>
-                <VRow v-if="!props.default">
-                  <VCol cols="12" md="4">
+                <VRow v-if="!props.default && (useSites || isTvSubscribe)">
+                  <VCol v-if="useSites" cols="12" md="4">
                     <VTextField
                       v-model="subscribeForm.keyword"
                       :label="t('dialog.subscribeEdit.searchKeyword')"
@@ -433,7 +485,16 @@ onMounted(async () => {
                     />
                   </VCol>
                 </VRow>
-                <VRow v-if="!isMusicSubscribe">
+                <SubscriptionSources
+                  v-if="sourceType && !loadingDefaults"
+                  v-model="order"
+                  :media-type="sourceType"
+                  :scope="subscribeForm.resource_scope"
+                  class="my-4"
+                >
+                  {{ t(props.default ? 'resource.sources.defaultHint' : 'resource.sources.hint') }}
+                </SubscriptionSources>
+                <VRow v-if="!isMusicSubscribe && useSites">
                   <VCol cols="12" md="4">
                     <VAutocomplete
                       v-model="subscribeForm.quality"
@@ -465,7 +526,7 @@ onMounted(async () => {
                     />
                   </VCol>
                 </VRow>
-                <template v-else>
+                <template v-else-if="isMusicSubscribe">
                   <VRow>
                     <VCol cols="12" md="4">
                       <VAutocomplete
@@ -526,7 +587,7 @@ onMounted(async () => {
                     </VCol>
                   </VRow>
                 </template>
-                <VRow>
+                <VRow v-if="useSites">
                   <VCol cols="12">
                     <VAutocomplete
                       v-model="subscribeForm.sites"
@@ -567,7 +628,7 @@ onMounted(async () => {
                     />
                   </VCol>
                 </VRow>
-                <VRow>
+                <VRow v-if="useSites">
                   <VCol cols="12" md="6">
                     <VAutocomplete
                       v-model="subscribeForm.downloader"
@@ -617,7 +678,7 @@ onMounted(async () => {
                       persistent-hint
                     />
                   </VCol>
-                  <VCol v-if="!isMusicSubscribe" cols="12" md="4">
+                  <VCol v-if="!isMusicSubscribe && useSites" cols="12" md="4">
                     <VSwitch
                       v-model="subscribeForm.search_imdbid"
                       :label="t('dialog.subscribeEdit.searchImdbid')"
@@ -638,7 +699,7 @@ onMounted(async () => {
             </VWindowItem>
             <VWindowItem value="advance">
               <div>
-                <VRow>
+                <VRow v-if="useSites">
                   <VCol cols="12" md="6">
                     <VTextField
                       v-model="subscribeForm.include"
@@ -659,7 +720,7 @@ onMounted(async () => {
                   </VCol>
                 </VRow>
                 <VRow>
-                  <VCol cols="12">
+                  <VCol v-if="useSites" cols="12">
                     <VAutocomplete
                       v-model="subscribeForm.filter_groups"
                       :items="filterRuleGroupOptions"
@@ -675,6 +736,7 @@ onMounted(async () => {
                   <VCol v-if="!props.default && subscribeForm.type === '电视剧'" cols="12" md="6">
                     <VAutocomplete
                       v-model="subscribeForm.episode_group"
+                      clearable
                       :items="episodeGroupOptions"
                       :item-props="episodeGroupItemProps"
                       :label="t('dialog.subscribeEdit.episodeGroup')"
@@ -686,6 +748,7 @@ onMounted(async () => {
                   <VCol v-if="!props.default && subscribeForm.type === '电视剧'" cols="12" md="6">
                     <VAutocomplete
                       v-model="subscribeForm.season"
+                      :disabled="Boolean(subscribeForm.resource_scope)"
                       :items="seasonItems"
                       :label="t('dialog.subscribeEdit.season')"
                       :hint="t('dialog.subscribeEdit.seasonHint')"
@@ -696,6 +759,7 @@ onMounted(async () => {
                   <VCol cols="12" v-if="!props.default">
                     <VTextField
                       v-model="subscribeForm.media_category"
+                      @update:model-value="subscribeForm.media_category_id = null"
                       :label="t('dialog.subscribeEdit.mediaCategory')"
                       :hint="t('dialog.subscribeEdit.mediaCategoryHint')"
                       persistent-hint
@@ -703,7 +767,7 @@ onMounted(async () => {
                     />
                   </VCol>
                 </VRow>
-                <VRow v-if="!props.default && !isMusicSubscribe">
+                <VRow v-if="!props.default && !isMusicSubscribe && useSites">
                   <VCol cols="12">
                     <VTextarea
                       v-model="subscribeForm.custom_words"
@@ -729,7 +793,7 @@ onMounted(async () => {
         <VBtn
           color="primary"
           variant="flat"
-          :disabled="!searchIntervalValid"
+          :disabled="!canSave"
           @click="props.default ? saveDefaultSubscribeConfig() : updateSubscribeInfo()"
           prepend-icon="mdi-content-save"
           class="px-5"
