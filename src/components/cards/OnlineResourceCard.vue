@@ -84,7 +84,12 @@ const failedImage = ref<string>()
               <VIcon icon="mdi-clock-outline" size="var(--mp-icon-xs)" />
               {{ version.duration }}
             </span>
-            <span v-if="version.resolution">{{ version.resolution }}</span>
+            <span
+              v-if="version.resolution"
+              class="num font-weight-semibold"
+              :class="{ version__warning: version.lowResolution }"
+              >{{ version.resolution }}</span
+            >
           </span>
         </span>
         <span v-if="state.outcome && state.outcome !== 'success'" class="version__error" role="alert">

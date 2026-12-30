@@ -711,6 +711,50 @@ describe('resource page search flow', () => {
     expect(screen.queryByRole('button', { name: '展开视频' })).toBeNull()
   })
 
+  it('低清电影默认隐藏，未知可见。手动显示低清不会改变种子，并保留 720p 边界', async () => {
+    await renderResource(movieRoute)
+    const sd = video('sd', '低清片源')
+    const hd = video('hd', '高清片源')
+    sd.resource.resolution = '480p'
+    hd.resource.resolution = '720p'
+    const torrent = createTorrent()
+    torrent.meta_info!.resource_pix = '480p'
+    finishStream(await latestEventSource(), [sd, hd, video('unknown', '未知片源'), torrent])
+    const toggle = await screen.findByRole('button', { name: '显示低清 (1)' })
+    expect(screen.getByText('720p')).toBeVisible()
+    expect(screen.getByText('未知片源')).toBeVisible()
+    expect(screen.getByTestId('torrent-card')).toBeVisible()
+    expect(screen.queryByText('低清片源')).toBeNull()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '3')
+    await fireEvent.click(toggle)
+    expect(screen.getByText('低清片源')).toBeVisible()
+    expect(screen.getByText('480p')).toBeVisible()
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '4')
+    await fireEvent.click(screen.getByRole('button', { name: '隐藏低清 (1)' }))
+    expect(screen.queryByText('低清片源')).toBeNull()
+    expect(screen.getByTestId('torrent-card')).toBeVisible()
+    expect(EventSourceFake.instances).toHaveLength(1)
+  })
+
+  it('同时低清和低匹配的多列表视频只计一次，两个选项都打开后才能查看', async () => {
+    await renderResource(tvRoute)
+    finishStream(await latestEventSource(), [
+      episodeVideo('both', 1, { resolution: '360p', match_level: 'low', groups: [playlist, otherList] }),
+    ])
+    expect(await screen.findByRole('status', { name: '已隐藏 1 个视频' })).toBeVisible()
+    await fireEvent.click(screen.getByRole('button', { name: '显示低匹配 (1)' }))
+    expect(screen.getByRole('status', { name: '已隐藏 1 个低清视频' })).toBeVisible()
+    expect(screen.queryByText('合集甲')).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: '显示低清 (1)' }))
+    expect(screen.getByText('合集甲')).toBeVisible()
+    expect(screen.getByText('合集乙')).toBeVisible()
+    expect(screen.getAllByText('360p')).toHaveLength(2)
+    expect(screen.getByTestId('torrent-filter-bar')).toHaveAttribute('data-count', '1')
+    await fireEvent.click(screen.getByRole('button', { name: '隐藏低匹配 (1)' }))
+    expect(screen.getByRole('status', { name: '已隐藏 1 个低匹配视频' })).toBeVisible()
+    expect(EventSourceFake.instances).toHaveLength(1)
+  })
+
   it('reveals weak-only results without a new request and restores the hidden prompt', async () => {
     await renderResource(tvRoute)
     finishStream(await latestEventSource(), [
@@ -877,6 +921,34 @@ describe('resource page search flow', () => {
       expect(other.getByText('共 4 集 · 缺 1 集 · 已入库 3 集')).toBeVisible()
       expect(other.queryByRole('checkbox', { name: 'S00 E01' })).toBeNull()
       expect(other.queryByRole('checkbox', { name: 'S00 E02' })).toBeNull()
+    })
+
+    it('按可见视频统计集数与清晰度，批量选集内的低清候选需要手动选择', async () => {
+      await renderResource(tvRoute, false, true)
+      finishStream(await latestEventSource(), [
+        episodeVideo('hd', 1, { ...batch, resolution: '1080p' }),
+        episodeVideo('sd', 2, { ...batch, resolution: '480p' }),
+        episodeVideo('other', 1, { ...batch, resolution: '720p' }),
+      ])
+      expect(await screen.findByText('720p–1080p')).toBeVisible()
+      expect(screen.getByText('已识别 1 集')).toBeVisible()
+      const panel = await openPanel()
+      expect(panel.getByRole('checkbox', { name: 'S00 E02' })).toBeDisabled()
+      expect(panel.queryByText('剧集视频 sd')).toBeNull()
+      await fireEvent.click(panel.getByRole('button', { name: '选择版本' }))
+      expect(panel.getByRole('radio', { name: /剧集视频 hd.*1080p/ })).toBeEnabled()
+      await fireEvent.click(panel.getByRole('button', { name: '取消' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      await fireEvent.click(screen.getByRole('button', { name: '显示低清 (1)' }))
+      expect(screen.getByText('480p–1080p')).toBeVisible()
+      expect(screen.getByText('已识别 2 集')).toBeVisible()
+      const all = await openPanel()
+      expect(all.getByText('480p')).toBeVisible()
+      const sd = all.getByRole('checkbox', { name: 'S00 E02' })
+      expect(sd).not.toBeChecked()
+      await fireEvent.click(sd)
+      expect(all.getByRole('button', { name: '确认入库（1 集）' })).toBeEnabled()
+      expect(mocks.apiPost).not.toHaveBeenCalled()
     })
 
     it('低匹配默认不选，未编号视频仅可分给一集，变更映射后必须重新核对', async () => {

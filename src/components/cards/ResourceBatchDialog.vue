@@ -21,13 +21,13 @@ const { t } = useI18n()
 const first = props.group.items[0]
 const label = (episode: number) => formatResourceEpisode(first.resource.season!, episode)
 const rows = props.rows.map(item => {
-  // 多版本和未标集号的视频必须用户明确选择；低匹配可核对后手动勾选。
+  // 多版本和未标集号的视频必须用户明确选择；展开的低匹配与低清视频可手动勾选。
   const only = item.matched.length === 1 ? props.versions.get(item.matched[0]) : undefined
   const version = item.inLibrary ? undefined : only
   return shallowReactive({
     ...item,
     version,
-    checked: Boolean(version && version.level !== 'low'),
+    checked: Boolean(version && version.level !== 'low' && !version.lowResolution),
     status: undefined as ResourceOutcome | 'pending' | undefined,
   })
 })
@@ -182,6 +182,9 @@ async function run(retry?: Row) {
             </label>
             <div class="episode-details">
               <template v-if="row.version">
+                <span v-if="row.version.resolution" class="num text-caption text-no-wrap me-2 font-weight-semibold">{{
+                  row.version.resolution
+                }}</span>
                 <a
                   v-if="row.version.pageUrl"
                   :href="row.version.pageUrl"
@@ -261,7 +264,7 @@ async function run(retry?: Row) {
                 <span>
                   {{ version.title }}
                   <span class="d-block text-caption text-muted-foreground">{{
-                    [version.byline, version.duration, version.id].filter(Boolean).join(' · ')
+                    [version.byline, version.duration, version.resolution, version.id].filter(Boolean).join(' · ')
                   }}</span>
                   <span v-if="version.warning" class="episode-warning text-caption">{{ version.warning }}</span>
                   <span

@@ -130,6 +130,7 @@ describe('在线视频版本选择', () => {
     await userEvent.setup().keyboard(viewType === 'card' ? '{Enter}' : ' ')
     const dialog = within(await screen.findByRole('dialog'))
     expect(dialog.getByText('资源 ID clip-1')).toBeVisible()
+    expect(dialog.getByText(/1080p/)).toBeVisible()
     await fireEvent.click(dialog.getByRole('button', { name: '取消' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认入库' })).toBeNull())
     expect(submitted).not.toHaveBeenCalled()

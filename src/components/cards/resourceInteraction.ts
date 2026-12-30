@@ -1,6 +1,6 @@
 import type { InjectionKey } from 'vue'
 import type { ResourceContext } from '@/api/types'
-import type { ResourceGroupView } from '@/utils/resourceGroups'
+import { isLowResolution, type ResourceGroupView } from '@/utils/resourceGroups'
 import {
   resourceDisplayUrl,
   resourceDownloadSelection,
@@ -23,6 +23,7 @@ export function describeVersion(context: ResourceContext) {
     pageUrl: resourceDisplayUrl(resource.page_url),
     thumbnailUrl: resourceDisplayUrl(resource.thumbnail_url),
     resolution: resource.resolution,
+    lowResolution: isLowResolution(resource),
     byline: typeof resource.byline === 'string' ? resource.byline : '',
     verified: resource.byline_verified === true,
     duration: resourceDuration(resource.duration_seconds),

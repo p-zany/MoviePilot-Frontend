@@ -18,7 +18,7 @@ import { formatResourceEpisode, isResourceContext, resourceVersionKey } from '@/
 import ResourceResults from '@/components/cards/ResourceResults.vue'
 import OnlineResourceGroup from '@/components/cards/OnlineResourceGroup.vue'
 import ResourceDisplayOptions from '@/components/filter/ResourceDisplayOptions.vue'
-import { groupResources, uniqueResources } from '@/utils/resourceGroups'
+import { filterOnline, groupResources, uniqueResources } from '@/utils/resourceGroups'
 import { useResourceGroups } from '@/composables/useResourceGroups'
 import TorrentCard from '@/components/cards/TorrentCard.vue'
 import TorrentItem from '@/components/cards/TorrentItem.vue'
@@ -386,18 +386,23 @@ function matchesMusicMode(context: Context) {
   )
 }
 
-// 先应用本页筛选，再隐藏低匹配、分组。保留完整的候选和回执，切换时无需重新搜索。
+// 先应用本页筛选，再处理低匹配和低清显隐，最后分组。保留完整的候选和回执，切换时无需重新搜索。
 const sourceOrder = ref(false)
 const addedVideoCount = ref(0)
 const showLow = ref(false)
-const visibleResources = computed(() =>
-  showLow.value
-    ? torrentFilter.filteredResources.value
-    : torrentFilter.filteredResources.value.filter(item => item.resource.match_level !== 'low'),
+const showLowResolution = ref(false)
+const onlineDisplay = computed(() =>
+  filterOnline(torrentFilter.filteredResources.value, showLow.value, showLowResolution.value),
 )
-const lowCount = computed(
-  () => torrentFilter.filteredResources.value.filter(item => item.resource.match_level === 'low').length,
-)
+const visibleResources = computed(() => onlineDisplay.value.visible)
+const hiddenNotice = computed(() => {
+  const { lowCount, lowResolutionCount, hiddenCount: count } = onlineDisplay.value
+  if (!lowResolutionCount || showLowResolution.value)
+    return { title: t('resource.online.onlyLow', { count }), hint: t('resource.online.onlyLowHint') }
+  if (lowCount && !showLow.value)
+    return { title: t('resource.online.bothHidden', { count }), hint: t('resource.online.bothHiddenHint') }
+  return { title: t('resource.online.onlyLowResolution', { count }), hint: t('resource.online.onlyLowResolutionHint') }
+})
 const online = computed(() => groupResources(visibleResources.value, sourceOrder.value, Boolean(episodeTarget.value)))
 // 虚拟网格可能为行对象添加响应式代理，按展示行原对象找到对应频道或列表。
 const groupFor = (item: ResourceContext) => online.value.groups.get(toRaw(item))
@@ -407,6 +412,7 @@ watch(
     addedVideoCount.value = 0
     sourceOrder.value = false
     showLow.value = false
+    showLowResolution.value = false
   },
   { flush: 'sync' },
 )
@@ -2044,8 +2050,10 @@ useNativePageHeader({
       <ResourceDisplayOptions
         v-if="hasResourceItems && !progressActive && !showingAiResults"
         :items="resourceItems"
-        :low-count="lowCount"
+        :low-count="onlineDisplay.lowCount"
+        :low-resolution-count="onlineDisplay.lowResolutionCount"
         v-model:show-low="showLow"
+        v-model:show-low-resolution="showLowResolution"
         v-model:source-order="sourceOrder"
       />
       <!-- 筛选栏 -->
@@ -2284,9 +2292,9 @@ useNativePageHeader({
       />
 
       <ResourceSearchEmptyState
-        v-else-if="!progressActive && hasResourceItems && lowCount && !showLow"
-        :title="t('resource.online.onlyLow', { count: lowCount })"
-        :description="t('resource.online.onlyLowHint')"
+        v-else-if="!progressActive && hasResourceItems && onlineDisplay.hiddenCount"
+        :title="hiddenNotice.title"
+        :description="hiddenNotice.hint"
         icon="mdi-eye-off-outline"
       >
         <template v-if="hasActiveTorrentFilters" #actions>

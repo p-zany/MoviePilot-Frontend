@@ -267,7 +267,7 @@ async function deliver(key: string, number?: number, registration?: string): Pro
       <VCardText class="version-confirm">
         <div class="text-mp-title font-weight-medium">{{ selected.title }}</div>
         <div class="text-muted-foreground mt-1">
-          {{ [selected.source, selected.byline, selected.duration].filter(Boolean).join(' · ') }}
+          {{ [selected.source, selected.byline, selected.duration, selected.resolution].filter(Boolean).join(' · ') }}
         </div>
         <div class="num text-muted-foreground">{{ t('resource.online.resourceId', { id: selected.id }) }}</div>
         <div class="mt-4 font-weight-medium">

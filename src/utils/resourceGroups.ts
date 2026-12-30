@@ -64,6 +64,42 @@ export function uniqueResources(items: ResourceContext[]) {
   return results
 }
 
+/** 只识别来源提供的明确高度，旧来源的空值或其他清晰度标记原样保留。 */
+function resolutionHeight({ resolution }: SearchResource) {
+  if (typeof resolution !== 'string') return
+  const match = /^([1-9]\d{0,4})p$/i.exec(resolution.trim())
+  return match ? Number(match[1]) : undefined
+}
+
+/** 在线视频在 720p 以下默认折叠，手动展开后仍可逐条选择入库。 */
+export function isLowResolution(resource: SearchResource) {
+  const height = resolutionHeight(resource)
+  return height !== undefined && height < 720
+}
+
+/** 先按视频计数，再聚合成卡片。两个开关独立生效，重叠的隐藏视频只计一次。 */
+export function filterOnline(items: ResourceContext[], showLow: boolean, showLowResolution: boolean) {
+  let lowCount = 0
+  let lowResolutionCount = 0
+  const visible = items.filter(({ resource }) => {
+    const weak = resource.match_level === 'low'
+    const lowResolution = isLowResolution(resource)
+    if (weak) lowCount++
+    if (lowResolution) lowResolutionCount++
+    return (!weak || showLow) && (!lowResolution || showLowResolution)
+  })
+  return { visible, lowCount, lowResolutionCount, hiddenCount: items.length - visible.length }
+}
+
+/** 根据当前组内可见成员的清晰度展示范围；缺少数据时不能把最高值当成全组清晰度。 */
+export function groupResolution(items: ResourceContext[]) {
+  const heights = items.map(item => resolutionHeight(item.resource)).filter(height => height !== undefined)
+  if (!heights.length) return
+  const min = Math.min(...heights)
+  const max = Math.max(...heights)
+  return { range: min === max ? `${min}p` : `${min}p–${max}p`, partial: heights.length !== items.length }
+}
+
 const matchPriority = { high: 0, possible: 1, low: 2 }
 function priority({ resource }: ResourceContext) {
   return (resource.view_only ? 4 : 0) + (resource.match_level ? (matchPriority[resource.match_level] ?? 3) : 3)

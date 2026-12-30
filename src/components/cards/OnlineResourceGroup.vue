@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import type { ResourceContext } from '@/api/types'
 import { groupControlsKey } from '@/composables/useResourceGroups'
 import { resourceDisplayUrl, resourceSourceName, resourceVersionKey } from '@/utils/resourceDownload'
-import { episodeCoverage, type ResourceGroupView } from '@/utils/resourceGroups'
+import { episodeCoverage, groupResolution, type ResourceGroupView } from '@/utils/resourceGroups'
 import { groupActionKey } from './resourceInteraction'
 import OnlineResourceCard from './OnlineResourceCard.vue'
 
@@ -29,6 +29,7 @@ const subscriptionTitle = computed(() =>
 )
 const cover = computed(() => resourceDisplayUrl(props.item.resource.thumbnail_url))
 const coverage = computed(() => episodeCoverage(members.value))
+const resolution = computed(() => groupResolution(members.value))
 const failedCover = ref<string>()
 const videosId = useId()
 </script>
@@ -88,6 +89,11 @@ const videosId = useId()
           <VIcon icon="mdi-magnify" size="18" />
           <VTooltip activator="parent" location="top">{{ state.expandLabel }}</VTooltip>
         </VBtn>
+      </span>
+      <span v-if="!direct && resolution" class="num font-weight-medium">
+        {{
+          resolution.partial ? t('resource.online.partialResolution', { range: resolution.range }) : resolution.range
+        }}
       </span>
     </div>
     <a

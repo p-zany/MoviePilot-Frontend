@@ -5,6 +5,8 @@ import type { ResourceContext, SearchResource } from '@/api/types'
 import {
   appendGroupResults,
   episodeCoverage,
+  filterOnline,
+  groupResolution,
   groupRequest,
   groupResources,
   uniqueResources,
@@ -44,6 +46,37 @@ function video(id: string, patch: Partial<SearchResource> = {}): ResourceContext
 function groupsFor(entries: ResourceContext[]) {
   return [...groupResources(entries, false, false).groups.values()]
 }
+
+describe('在线清晰度', () => {
+  it('只折叠已知低于 720p 的视频，保留未知或其他格式，并独立统计低匹配', () => {
+    const hd = video('hd', { resolution: '720p' })
+    const legacy = video('legacy', { resolution: '4K' })
+    const unknown = video('unknown', { resolution: null })
+    const sd = video('sd', { resolution: '719p' })
+    const both = video('both', { resolution: '360P', match_level: 'low' })
+    const items = [hd, legacy, unknown, sd, both]
+    expect(filterOnline(items, false, false)).toEqual({
+      visible: [hd, legacy, unknown],
+      lowCount: 1,
+      lowResolutionCount: 2,
+      hiddenCount: 2,
+    })
+    expect(filterOnline(items, true, false).visible).toEqual([hd, legacy, unknown])
+    expect(filterOnline(items, false, true).visible).toEqual([hd, legacy, unknown, sd])
+    expect(filterOnline(items, true, true).visible).toEqual(items)
+  })
+
+  it('组内只汇总明确的清晰度，混合来源不能把最高分辨率当成全部', () => {
+    const hd = video('hd', { resolution: '1080p' })
+    const unknown = video('unknown')
+    expect(groupResolution([unknown])).toBeUndefined()
+    expect(groupResolution([hd, unknown])).toEqual({ range: '1080p', partial: true })
+    expect(groupResolution([hd, video('other', { resolution: '720p' })])).toEqual({
+      range: '720p–1080p',
+      partial: false,
+    })
+  })
+})
 
 describe('来源声明的分组', () => {
   it('按来源、稳定组号、媒体和季分组，电影与缺失分组的条目不折叠', () => {
