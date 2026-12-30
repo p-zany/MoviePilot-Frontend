@@ -1164,7 +1164,10 @@ describe('resource page search flow', () => {
         await fireEvent.click(panel.getByRole('checkbox'))
         if (index < 2) {
           expect(panel.getByRole('switch', { name: '测试视频' })).toBeDisabled()
-          await fireEvent.click(panel.getByRole('button', { name: '上移 测试视频' }))
+          const handle = panel.getByRole('button', { name: '拖动 测试视频 排序' })
+          await fireEvent.click(handle)
+          expect(action).toBeEnabled()
+          await fireEvent.keyDown(handle, { key: 'ArrowUp' })
           expect(action).toBeDisabled()
           await fireEvent.click(panel.getByRole('checkbox'))
         }

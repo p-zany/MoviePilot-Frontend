@@ -20,6 +20,7 @@ import {
   type SubscribeMediaType,
   updateSubscribeHandler,
 } from '@tests/support/msw/handlers/subscribe'
+import { apiJson } from '@tests/support/msw/response'
 import { server } from '@tests/support/msw/server'
 import { renderWithProviders } from '@tests/support/render'
 import { HttpResponse, http } from 'msw'
@@ -270,10 +271,46 @@ describe('SubscribeEditDialog', () => {
     expect(screen.queryByLabelText('订阅站点')).toBeNull()
     await fireEvent.click(bt)
     expect(screen.getByLabelText('订阅站点')).toBeInTheDocument()
-    await fireEvent.click(screen.getByRole('button', { name: '上移 PT 站点' }))
+    // 即便先选视频、后选 PT，优先级也保持原样。
+    expect(screen.getAllByRole('switch')[0]).toBe(bt)
     await fireEvent.click(save)
     await waitFor(() => expect(saved).toHaveBeenCalledOnce())
     expect(saved.mock.calls[0][0].resource_sources).toEqual(['builtin.bt', 'Sample/video'])
+  })
+
+  it('只对已选来源排序，取消后重新勾选仍沿用手动顺序', async () => {
+    const saved = vi.fn()
+    useDialogOptions()
+    server.use(
+      defaultSubscribeConfigHandler('电影', { type: '电影' }),
+      saveDefaultSubscribeConfigHandler('电影', { success: true }, 200, saved),
+      http.get(subscribeApiUrls.resourceSources, () =>
+        apiJson([
+          { id: 'builtin.bt', name: 'PT', can_search: true, can_bind: false },
+          { id: 'Sample/one', name: '来源甲', can_search: true, can_bind: false },
+          { id: 'Sample/two', name: '来源乙', can_search: true, can_bind: false },
+        ]),
+      ),
+    )
+    await renderDialog({ default: true, type: '电影' })
+    const second = await screen.findByRole('switch', { name: '来源乙' })
+    expect(screen.queryByRole('button', { name: /拖动.*排序/ })).toBeNull()
+    await fireEvent.click(second)
+    expect(screen.getAllByRole('switch')[2]).toBe(second)
+    expect(screen.queryByRole('button', { name: '拖动 来源甲 排序' })).toBeNull()
+    const handle = screen.getByRole('button', { name: '拖动 PT 站点 排序' })
+    await fireEvent.keyDown(handle, { key: 'ArrowUp' })
+    expect(screen.getAllByRole('switch')[2]).toBe(second)
+    await fireEvent.keyDown(handle, { key: 'ArrowDown' })
+    expect(handle).toHaveFocus()
+    expect(screen.getAllByRole('switch')[0]).toBe(second)
+    expect(screen.getAllByRole('switch')[1]).not.toBeChecked()
+    await fireEvent.click(second)
+    await fireEvent.click(screen.getByRole('switch', { name: '来源甲' }))
+    await fireEvent.click(second)
+    await fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce())
+    expect(saved.mock.calls[0][0].resource_sources).toEqual(['Sample/two', 'Sample/one', 'builtin.bt'])
   })
 
   it('保留失效来源和指定范围，编辑只能调整范围优先级', async () => {
@@ -298,7 +335,8 @@ describe('SubscribeEditDialog', () => {
     expect(screen.getByText('测试播放列表')).toBeInTheDocument()
     expect(screen.getByText('来源暂不可用')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Old/missing' })).toBeChecked()
-    await fireEvent.click(screen.getByRole('button', { name: '上移 测试视频' }))
+    await fireEvent.keyDown(screen.getByRole('button', { name: '拖动 测试视频 排序' }), { key: 'ArrowUp' })
+    expect(screen.getByRole('switch', { name: '测试视频' })).toBeDisabled()
     await fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updated).toHaveBeenCalledOnce())
     expect(updated.mock.calls[0][0].resource_sources).toEqual(['Sample/video', 'Old/missing', 'builtin.bt'])

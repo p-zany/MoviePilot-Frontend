@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import Draggable from 'vuedraggable'
 import { useI18n } from 'vue-i18n'
 import api from '@/api'
 import type { SubscriptionResourceScope, SubscriptionResourceSource } from '@/api/types'
@@ -17,6 +18,8 @@ const { t } = useI18n()
 const options = ref<SubscriptionResourceSource[]>([])
 const status = ref<'loading' | 'error' | 'ready'>('loading')
 const retry = ref(0)
+// 本次编辑保留未勾选项的位置。宿主只接收已选来源的优先级。
+const priority = ref<string[]>([])
 
 watch(
   [() => props.mediaType, retry],
@@ -45,11 +48,17 @@ watch(
   { immediate: true },
 )
 
-// 失效来源保留在原位置，避免更新其它字段时将其静默移除或替换成新安装的来源。
+// 首次加载或外部切换订阅时，以已保存的顺序为准，其余来源沿用目录顺序。
+watch([options, order], ([sources, selected], [previous]) => {
+  const active = priority.value.filter(id => selected.includes(id))
+  if (sources !== previous || active.length !== selected.length || active.some((id, i) => id !== selected[i])) {
+    priority.value = [...new Set([...selected, ...sources.map(source => source.id)])]
+  }
+})
+
 const rows = computed(() => {
   const available = new Map(options.value.map(item => [item.id, item]))
-  const keys = new Set([...order.value, ...available.keys()])
-  return Array.from(keys, id => {
+  return priority.value.map(id => {
     const option = available.get(id)
     const locked = id === props.scope?.source_key
     const enabled = locked ? option?.can_bind : option?.can_search
@@ -60,22 +69,49 @@ const rows = computed(() => {
       : !enabled
         ? t(option?.can_bind ? 'resource.sources.bindOnly' : 'resource.sources.unavailable')
         : ''
-    return { id, title: duplicate ? title + ' · ' + id : title, locked, enabled, note }
+    return {
+      id,
+      title: duplicate ? title + ' · ' + id : title,
+      locked,
+      enabled,
+      note,
+      rank: order.value.indexOf(id) + 1,
+    }
   })
 })
 
 function toggle(id: string) {
   if (props.disabled || props.scope?.source_key === id) return
-  if (order.value.includes(id)) order.value = order.value.filter(key => key !== id)
-  else if (options.value.some(option => option.id === id && option.can_search)) order.value = [...order.value, id]
+  const selected = new Set(order.value)
+  if (!selected.delete(id)) {
+    if (!options.value.some(option => option.id === id && option.can_search)) return
+    selected.add(id)
+  }
+  order.value = priority.value.filter(key => selected.has(key))
 }
 
-function move(index: number, step: -1 | 1) {
+// 拖动与键盘共用同一顺序，只替换已勾选的位置。相对顺序不变时无需再次确认。
+function reorder(selected: string[]) {
+  if (props.disabled || selected.length !== order.value.length || selected.every((id, i) => id === order.value[i]))
+    return
+  let index = 0
+  priority.value = priority.value.map(id => (order.value.includes(id) ? selected[index++] : id))
+  order.value = selected
+}
+
+function onDrag(items: { id: string }[]) {
+  reorder(items.map(item => item.id).filter(id => order.value.includes(id)))
+}
+
+async function move(event: KeyboardEvent, index: number, step: -1 | 1) {
   const next = index + step
   if (props.disabled || next < 0 || next >= order.value.length) return
+  const handle = event.currentTarget as HTMLElement
   const result = [...order.value]
   result.splice(next, 0, ...result.splice(index, 1))
-  order.value = result
+  reorder(result)
+  await nextTick()
+  handle.focus()
 }
 </script>
 
@@ -90,61 +126,58 @@ function move(index: number, step: -1 | 1) {
       {{ t('resource.sources.loadError') }}
       <VBtn variant="text" size="small" @click="retry++">{{ t('common.retry') }}</VBtn>
     </VAlert>
-    <div v-else class="source-list">
-      <div
-        v-for="(row, index) in rows"
-        :key="row.id"
-        class="source-row"
-        :class="{ 'is-selected': index < order.length }"
-      >
-        <button
-          type="button"
-          role="switch"
-          :aria-label="row.title"
-          :aria-checked="index < order.length"
-          :disabled="disabled || row.locked || (!row.enabled && index >= order.length)"
-          class="source-toggle"
-          @click="toggle(row.id)"
-        >
-          <VIcon
-            :icon="
-              row.locked
-                ? 'mdi-lock-outline'
-                : index < order.length
-                  ? 'mdi-checkbox-marked'
-                  : 'mdi-checkbox-blank-outline'
-            "
-            :color="index < order.length ? 'primary' : undefined"
-            size="20"
-          />
-          <span class="source-name">
-            {{ row.title }}
-            <span v-if="row.note" class="d-block text-caption text-medium-emphasis">{{ row.note }}</span>
-          </span>
-        </button>
-        <template v-if="index < order.length">
-          <span class="source-rank text-caption">{{ index + 1 }}</span>
-          <template v-if="order.length > 1">
-            <VBtn
-              size="small"
-              variant="text"
-              icon="mdi-chevron-up"
-              :aria-label="t('resource.sources.up', { name: row.title })"
-              :disabled="disabled || index === 0"
-              @click="move(index, -1)"
+    <Draggable
+      v-else
+      :model-value="rows"
+      item-key="id"
+      handle=".source-handle"
+      class="source-list"
+      ghost-class="source-ghost"
+      fallback-class="source-preview"
+      :fallback-on-body="true"
+      :animation="150"
+      :disabled="disabled || order.length < 2"
+      @update:model-value="onDrag"
+    >
+      <template #item="{ element: row }">
+        <div class="source-row" :class="{ 'is-selected': row.rank > 0 }">
+          <button
+            type="button"
+            role="switch"
+            :aria-label="row.title"
+            :aria-checked="row.rank > 0"
+            :disabled="disabled || row.locked || (!row.enabled && !row.rank)"
+            class="source-toggle"
+            @click="toggle(row.id)"
+          >
+            <VIcon
+              :icon="row.locked ? 'mdi-lock-outline' : row.rank ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'"
+              :color="row.rank ? 'primary' : undefined"
+              size="20"
             />
-            <VBtn
-              size="small"
-              variant="text"
-              icon="mdi-chevron-down"
-              :aria-label="t('resource.sources.down', { name: row.title })"
-              :disabled="disabled || index === order.length - 1"
-              @click="move(index, 1)"
-            />
+            <span class="source-name">
+              {{ row.title }}
+              <span v-if="row.note" class="d-block text-caption text-medium-emphasis">{{ row.note }}</span>
+            </span>
+          </button>
+          <template v-if="row.rank && order.length > 1">
+            <span class="source-rank text-caption">{{ row.rank }}</span>
+            <button
+              type="button"
+              class="source-handle"
+              :aria-label="t('resource.sources.reorder', { name: row.title })"
+              :title="t('resource.sources.reorderHint')"
+              aria-keyshortcuts="ArrowUp ArrowDown"
+              :disabled="disabled"
+              @keydown.up.prevent="move($event, row.rank - 1, -1)"
+              @keydown.down.prevent="move($event, row.rank - 1, 1)"
+            >
+              <VIcon icon="mdi-drag-vertical" size="22" aria-hidden="true" />
+            </button>
           </template>
-        </template>
-      </div>
-    </div>
+        </div>
+      </template>
+    </Draggable>
     <p v-if="!order.length" role="alert" class="text-caption text-error mb-0 mt-1">
       {{ t('resource.sources.required') }}
     </p>
@@ -188,9 +221,39 @@ function move(index: number, step: -1 | 1) {
   overflow-wrap: anywhere;
 }
 .source-rank {
-  min-inline-size: 1.6rem;
+  min-inline-size: 1.25rem;
   color: var(--mp-primary-fg);
   font-variant-numeric: tabular-nums;
   text-align: center;
+}
+.source-handle {
+  inline-size: 2.75rem;
+  min-block-size: 2.75rem;
+  flex-shrink: 0;
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  cursor: grab;
+  touch-action: none;
+}
+.source-handle:active {
+  cursor: grabbing;
+}
+.source-handle:hover,
+.source-handle:focus-visible {
+  color: var(--mp-primary-fg);
+}
+.source-handle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+  border-radius: 0.5rem;
+}
+.source-ghost > * {
+  visibility: hidden;
+}
+/* 触控预览挂在 body 下，避免弹窗的定位偏移。 */
+.source-preview {
+  color: var(--mp-fg);
+  background: var(--mp-surface);
+  border-radius: 0.625rem;
+  box-shadow: var(--app-surface-shadow);
 }
 </style>
