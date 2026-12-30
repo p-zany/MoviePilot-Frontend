@@ -189,7 +189,11 @@ async function fetchData({ done }: { done: (status: 'empty' | 'error' | 'loading
         tabindex="0"
       >
         <template #default="{ item }">
-          <MediaCard :media="item" :hide-type-badge="props.hideTypeBadge" />
+          <MediaCard
+            :media="item"
+            :confirm-movie="props.apipath === 'media/search'"
+            :hide-type-badge="props.hideTypeBadge"
+          />
         </template>
       </ProgressiveCardGrid>
     </GlassMediaBackdrop>

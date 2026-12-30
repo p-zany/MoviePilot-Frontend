@@ -62,6 +62,8 @@ interface MediaCardMedia extends MediaInfo {
 const props = defineProps({
   /** 展示、搜索与订阅共用的媒体信息。 */
   media: Object as PropType<MediaCardMedia>,
+  /** 媒体搜索结果先核对订阅，其他卡片沿用快捷订阅。 */
+  confirmMovie: Boolean,
   /** 可选卡片宽度，由布局容器决定时省略。 */
   width: String,
   /** 可选卡片高度，由海报比例决定时省略。 */
@@ -603,6 +605,8 @@ function getMediaTypeText(type: string | undefined) {
 const subscribeActions = useMediaSubscribe({
   media: () => props.media,
   canSubscribe: () => canSubscribe.value,
+  confirmMovie: () => props.confirmMovie,
+  chooseMovieSources: () => props.confirmMovie && userStore.superUser,
   isSubscribed,
   isExists: () => isExists.value,
   subscribedSeasons,

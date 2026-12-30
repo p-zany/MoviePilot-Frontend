@@ -36,6 +36,10 @@ const modeItems = computed<SubscribeMode[]>(() =>
       : ['normal', 'best_version'],
 )
 
+const confirmMovie = computed(
+  () => props.type === '电影' && modeItems.value.length === 1 && modeItems.value[0] === 'normal',
+)
+
 const optionMeta: Record<SubscribeMode, { icon: string; title: string }> = {
   normal: {
     icon: 'mdi-plus-circle-outline',
@@ -62,18 +66,18 @@ const optionMeta: Record<SubscribeMode, { icon: string; title: string }> = {
   >
     <VCard>
       <VCardTitle class="text-lg font-weight-bold px-5 pt-5">
-        {{ t(order && modeItems.length === 1 ? 'resource.sources.movie' : 'dialog.subscribeMode.title') }}
+        {{ t(confirmMovie ? 'resource.sources.movie' : 'dialog.subscribeMode.title') }}
       </VCardTitle>
       <VDivider />
-      <VCardText v-if="order">
+      <VCardText v-if="order || confirmMovie">
         <p class="font-weight-medium">{{ mediaTitle }}</p>
-        <SubscriptionSources v-model="order" media-type="电影" />
+        <SubscriptionSources v-if="order" v-model="order" media-type="电影" />
         <p v-if="modeItems.length > 1" class="text-caption mt-3 mb-0">{{ t('resource.sources.ptOnly') }}</p>
       </VCardText>
-      <VCardActions v-if="order && modeItems.length === 1" class="app-dialog-actions">
+      <VCardActions v-if="confirmMovie" class="app-dialog-actions">
         <VSpacer />
         <VBtn variant="text" @click="emit('close')">{{ t('common.cancel') }}</VBtn>
-        <VBtn variant="flat" color="primary" :disabled="!order.length" @click="choose('normal')">{{
+        <VBtn variant="flat" color="primary" :disabled="order?.length === 0" @click="choose('normal')">{{
           t('resource.binding.bind')
         }}</VBtn>
       </VCardActions>

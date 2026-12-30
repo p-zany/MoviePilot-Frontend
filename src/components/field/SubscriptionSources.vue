@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import Draggable from 'vuedraggable'
 import { useI18n } from 'vue-i18n'
 import api from '@/api'
@@ -18,6 +19,8 @@ const { t } = useI18n()
 const options = ref<SubscriptionResourceSource[]>([])
 const status = ref<'loading' | 'error' | 'ready'>('loading')
 const retry = ref(0)
+// 鼠标可以拖动整行。触屏保留行内滚动，手柄始终支持拖动和键盘操作。
+const finePointer = useMediaQuery('(pointer: fine)')
 // 本次编辑保留未勾选项的位置。宿主只接收已选来源的优先级。
 const priority = ref<string[]>([])
 
@@ -130,12 +133,13 @@ async function move(event: KeyboardEvent, index: number, step: -1 | 1) {
       v-else
       :model-value="rows"
       item-key="id"
-      handle=".source-handle"
+      :handle="finePointer ? '.source-row.is-selected' : '.source-handle'"
       class="source-list"
       ghost-class="source-ghost"
       fallback-class="source-preview"
       :fallback-on-body="true"
       :animation="150"
+      :fallback-tolerance="4"
       :disabled="disabled || order.length < 2"
       @update:model-value="onDrag"
     >
@@ -160,21 +164,19 @@ async function move(event: KeyboardEvent, index: number, step: -1 | 1) {
               <span v-if="row.note" class="d-block text-caption text-medium-emphasis">{{ row.note }}</span>
             </span>
           </button>
-          <template v-if="row.rank && order.length > 1">
-            <span class="source-rank text-caption">{{ row.rank }}</span>
-            <button
-              type="button"
-              class="source-handle"
-              :aria-label="t('resource.sources.reorder', { name: row.title })"
-              :title="t('resource.sources.reorderHint')"
-              aria-keyshortcuts="ArrowUp ArrowDown"
-              :disabled="disabled"
-              @keydown.up.prevent="move($event, row.rank - 1, -1)"
-              @keydown.down.prevent="move($event, row.rank - 1, 1)"
-            >
-              <VIcon icon="mdi-drag-vertical" size="22" aria-hidden="true" />
-            </button>
-          </template>
+          <button
+            v-if="row.rank && order.length > 1"
+            type="button"
+            class="source-handle"
+            :aria-label="t('resource.sources.reorder', { name: row.title })"
+            :title="t('resource.sources.reorderHint')"
+            aria-keyshortcuts="ArrowUp ArrowDown"
+            :disabled="disabled"
+            @keydown.up.prevent="move($event, row.rank - 1, -1)"
+            @keydown.down.prevent="move($event, row.rank - 1, 1)"
+          >
+            <VIcon icon="mdi-drag-vertical" size="22" aria-hidden="true" />
+          </button>
         </div>
       </template>
     </Draggable>
@@ -220,11 +222,11 @@ async function move(event: KeyboardEvent, index: number, step: -1 | 1) {
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
-.source-rank {
-  min-inline-size: 1.25rem;
-  color: var(--mp-primary-fg);
-  font-variant-numeric: tabular-nums;
-  text-align: center;
+@media (pointer: fine) {
+  .source-row:has(.source-handle:enabled) .source-toggle {
+    cursor: grab;
+    user-select: none;
+  }
 }
 .source-handle {
   inline-size: 2.75rem;

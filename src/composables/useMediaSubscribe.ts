@@ -37,7 +37,9 @@ interface RemoveSubscribeOptions {
 interface UseMediaSubscribeOptions {
   media: () => MediaInfo | undefined
   canSubscribe: () => boolean
-  /** 详情页让管理员在电影订阅提交前选择来源。卡片快捷订阅继续使用宿主默认规则。 */
+  /** 搜索结果中即使无权选择扩展来源，也要等用户确认后创建电影订阅。 */
+  confirmMovie?: () => boolean
+  /** 详情页和搜索结果允许管理员在提交前选择来源。 */
   chooseMovieSources?: () => boolean
   isSubscribed?: Ref<boolean>
   isExists?: () => boolean
@@ -558,8 +560,11 @@ function createMediaSubscribe(
       void chooseMovieSources(media)
       return
     }
-    if (options.isExists?.()) {
-      openSubscribeModeDialog(['normal', 'best_version'], payload => addSubscribe(null, payload))
+    const existing = options.isExists?.()
+    if (existing || (media.type === '电影' && options.confirmMovie?.())) {
+      openSubscribeModeDialog(existing ? ['normal', 'best_version'] : ['normal'], payload => {
+        if (currentMedia() === media && options.canSubscribe()) addSubscribe(null, payload)
+      })
       return
     }
 

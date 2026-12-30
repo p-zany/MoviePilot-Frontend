@@ -100,6 +100,7 @@ class IntersectionObserverMock implements IntersectionObserver {
 
 /** 渲染媒体卡片时可覆盖的用户权限状态。 */
 interface RenderCardOptions {
+  confirmMovie?: boolean
   permissions?: Record<string, boolean>
   superUser?: boolean
 }
@@ -165,6 +166,7 @@ async function renderCard(media: MediaInfo, options: RenderCardOptions = {}) {
   return renderWithProviders(MediaCard, {
     props: {
       media,
+      confirmMovie: options.confirmMovie,
       width: '9rem',
     },
     initialState: {
@@ -937,6 +939,32 @@ describe('MediaCard', () => {
     await waitFor(() => expect(mocks.openSharedDialog).toHaveBeenCalledOnce())
     const [, dialogProps] = mocks.openSharedDialog.mock.calls[0] as [unknown, { selected: number[] }]
     expect(dialogProps.selected).toEqual([])
+  })
+
+  it.each([true, false])('搜索结果先确认再创建电影订阅，管理员选源权限为 %s', async superUser => {
+    const created = vi.fn()
+    server.use(
+      querySubscribeByMediaHandler('9550', {}),
+      mediaExistsHandler({ data: {}, success: true }),
+      createSubscribeHandler({ data: { id: 102 }, success: true }, 200, created),
+      defaultSubscribeConfigHandler('电影', { resource_sources: ['builtin.bt', 'Sample/video'] }),
+    )
+    const { container } = await renderCard(createMediaInfo({ tmdb_id: 9550, type: '电影' }), {
+      confirmMovie: true,
+      superUser,
+    })
+    getStatusObservers()[0]?.trigger()
+    await fireEvent.mouseEnter(getHoverArea(container))
+    await waitFor(() => expect(getActionButtons(container)[1]).toHaveAccessibleName('订阅'))
+    await fireEvent.click(getActionButtons(container)[1])
+    await waitFor(() => expect(mocks.openSharedDialog).toHaveBeenCalledOnce())
+    const [, dialog, events] = mocks.openSharedDialog.mock.calls[0]
+    expect(dialog.modes).toEqual(['normal'])
+    expect(dialog.defaultSources).toEqual(superUser ? ['builtin.bt', 'Sample/video'] : undefined)
+    expect(created).not.toHaveBeenCalled()
+    events.choose('normal', superUser ? ['Sample/video', 'builtin.bt'] : undefined)
+    await waitFor(() => expect(created).toHaveBeenCalledOnce())
+    expect(created.mock.calls[0][0].resource_sources).toEqual(superUser ? ['Sample/video', 'builtin.bt'] : undefined)
   })
 
   it('preserves loaded TV seasons when the same media receives a new poster', async () => {
