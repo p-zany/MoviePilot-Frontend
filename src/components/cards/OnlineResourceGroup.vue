@@ -117,7 +117,7 @@ const videosId = useId()
       <VBtn
         v-if="menu?.batch"
         color="primary"
-        variant="tonal"
+        variant="text"
         size="small"
         :disabled="menu.disabled || state.disabled"
         aria-haspopup="dialog"
