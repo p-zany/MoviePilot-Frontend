@@ -1,0 +1,135 @@
+name: Sync v3 upstream
+
+on:
+  schedule:
+    - cron: '23 2 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sync-v3
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    if: github.repository == 'p-zany/MoviePilot-Frontend' && github.ref == 'refs/heads/native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.sync.outputs.pr }}
+      merge_sha: ${{ steps.snapshot.outputs.merge_sha }}
+    steps:
+      # 两个写入任务只调用 GitHub API，不检出或执行 PR 中的代码。
+      - name: Fast-forward v3 and propose a merge into native
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -u
+          repo="repos/$GITHUB_REPOSITORY"
+          status=$(gh api "$repo/compare/$GITHUB_REPOSITORY_OWNER:v3...jxxghp:v3?per_page=1" --jq .status)
+          case "$status" in
+            identical) ;;
+            ahead) gh api --method POST "$repo/merge-upstream" -f branch=v3 ;;
+            *) echo "::error::v3 与上游分叉，停止自动同步"; exit 1 ;;
+          esac
+
+          count=$(gh api "$repo/compare/native...v3?per_page=1" --jq .ahead_by)
+          if [[ "$count" == 0 ]]; then
+            echo 'native 已包含 v3 的所有提交。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          pr=$(gh api "$repo/pulls?state=open&base=native&head=$GITHUB_REPOSITORY_OWNER:v3" --jq '.[0].number // empty')
+          if [[ -z "$pr" ]]; then
+            pr=$(gh api --method POST "$repo/pulls" -f head=v3 -f base=native \
+              -f title='chore: 同步上游 v3' \
+              -f body='<!-- sync-upstream:v1 --> 测试通过且合并内容未变化时，自动合并并保留 v3 镜像分支。' --jq .number)
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "[查看 PR #$pr]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$pr)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pin the merge commit and verify both parents
+        id: snapshot
+        if: steps.sync.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.sync.outputs.pr }}
+        shell: bash
+        run: &snapshot |
+          set -u
+          repo="repos/$GITHUB_REPOSITORY"
+          official=$(gh api "repos/jxxghp/${GITHUB_REPOSITORY#*/}/git/ref/heads/v3" --jq .object.sha)
+          [[ "$official" =~ ^[a-f0-9]{40}$ ]]
+          [[ $(gh api "$repo/git/ref/heads/v3" --jq .object.sha) == "$official" ]]
+          [[ $(gh api "$repo/git/ref/heads/native" --jq .object.sha) == "$GITHUB_SHA" ]]
+
+          # 刚创建 PR 时 GitHub 可能仍在生成测试合并提交。
+          for attempt in {1..10}; do
+            data=$(gh api "$repo/pulls/$PR")
+            if jq -e '.mergeable != null' <<< "$data" >/dev/null; then break; fi
+            echo "等待 GitHub 计算可合并状态（$attempt/10）"
+            sleep 3
+          done
+          merge=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg base "$GITHUB_SHA" --arg head "$official" '
+            select(.state == "open" and .draft == false and .mergeable == true and
+              .user.login == "github-actions[bot]" and .title == "chore: 同步上游 v3" and
+              (.body | startswith("<!-- sync-upstream:v1 -->")) and
+              .base.repo.full_name == $repo and .base.ref == "native" and .base.sha == $base and
+              .head.repo.full_name == $repo and .head.ref == "v3" and .head.sha == $head)
+            | .merge_commit_sha' <<< "$data")
+          [[ "$merge" =~ ^[a-f0-9]{40}$ ]]
+          parents=$(gh api "$repo/git/commits/$merge" --jq '[.parents[].sha] | join(":")')
+          [[ "$parents" == "$GITHUB_SHA:$official" ]]
+          if [[ -n "${TESTED:-}" ]]; then
+            [[ "$merge" == "$TESTED" ]]
+            jq -e '.mergeable_state == "clean"' <<< "$data" >/dev/null
+          fi
+          echo "merge_sha=$merge" >> "$GITHUB_OUTPUT"
+
+  # 自动 PR 的 pull_request 事件可能等待批准，直接以只读权限验证固定提交。
+  verify:
+    needs: propose
+    if: needs.propose.outputs.merge_sha != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-tests.yml
+    with:
+      merge_sha: ${{ needs.propose.outputs.merge_sha }}
+
+  merge:
+    needs: [propose, verify]
+    if: needs.verify.result == 'success' && needs.propose.outputs.merge_sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Recheck PR ownership, upstream and both parents
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.propose.outputs.pr }}
+          TESTED: ${{ needs.propose.outputs.merge_sha }}
+        shell: bash
+        run: *snapshot
+      - name: Fast-forward native to the exact tested merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED: ${{ needs.propose.outputs.merge_sha }}
+          CURRENT: ${{ steps.current.outputs.merge_sha }}
+        shell: bash
+        run: |
+          set -u
+          [[ "$TESTED" =~ ^[a-f0-9]{40}$ && "$TESTED" == "$CURRENT" ]]
+          # 只推进到已验证的提交。并发推进 native 时非快进写入由 GitHub 拒绝。
+          actual=$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/native" \
+            -f sha="$TESTED" -F force=false --jq .object.sha)
+          [[ "$actual" == "$TESTED" ]]
+          echo "native 已更新至 $actual" >> "$GITHUB_STEP_SUMMARY"

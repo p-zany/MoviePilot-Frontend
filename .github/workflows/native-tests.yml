@@ -1,0 +1,48 @@
+name: Native CI
+
+on:
+  push:
+    branches: [native]
+  pull_request:
+    branches: [native]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      merge_sha:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-tests-${{ github.workflow }}-${{ inputs.merge_sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.merge_sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: ${{ (inputs.merge_sha || github.event_name == 'pull_request') && '0' || '1' }}
+      - name: Check tested revision
+        env:
+          EXPECTED: ${{ inputs.merge_sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: yarn
+      - run: yarn --frozen-lockfile
+      - if: inputs.merge_sha || github.event_name == 'pull_request'
+        run: yarn format:check --base "$(git rev-parse HEAD^1)" --head "$(git rev-parse HEAD^2)"
+      - run: yarn lint
+      - run: yarn typecheck
+      - run: yarn test:run --maxWorkers=1 --silent=passed-only
+      - run: yarn build
