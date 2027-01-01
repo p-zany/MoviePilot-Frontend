@@ -22,7 +22,11 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['build', '1/4', '2/4', '3/4', '4/4']
     env:
       NODE_OPTIONS: --max-old-space-size=8192
     steps:
@@ -40,9 +44,12 @@ jobs:
           node-version: '24'
           cache: yarn
       - run: yarn --frozen-lockfile
-      - if: inputs.merge_sha || github.event_name == 'pull_request'
+      - if: matrix.shard == 'build' && (inputs.merge_sha || github.event_name == 'pull_request')
         run: yarn format:check --base "$(git rev-parse HEAD^1)" --head "$(git rev-parse HEAD^2)"
-      - run: yarn lint
-      - run: yarn typecheck
-      - run: yarn test:run --maxWorkers=1 --silent=passed-only
-      - run: yarn build
+      - if: matrix.shard == 'build'
+        run: |
+          yarn lint
+          yarn typecheck
+          yarn build
+      - if: matrix.shard != 'build'
+        run: yarn test:run --shard=${{ matrix.shard }} --maxWorkers=1 --silent=passed-only
